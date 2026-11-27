@@ -124,6 +124,7 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
     <div><label for="sMinO">Odds min (desimal)</label><input id="sMinO" type="number" step="0.05" inputmode="decimal"></div>
     <div><label for="sMaxO">Odds maks (desimal)</label><input id="sMaxO" type="number" step="0.5" inputmode="decimal"></div>
     <div><label for="sReg">Region The Odds API</label><select id="sReg"><option value="eu">eu</option><option value="eu,uk">eu, uk</option><option value="eu,uk,au">eu, uk, au</option></select></div>
+    <div><label for="sBook">Bandar untuk rekomendasi</label><select id="sBook"><option value="">Semua bandar (odds terbaik)</option><option value="1xbet">1xBet</option><option value="bet365">Bet365</option><option value="pinnacle">Pinnacle</option><option value="sbo">SBOBET</option><option value="188bet">188Bet</option><option value="dafabet">Dafabet</option><option value="unibet">Unibet</option><option value="william hill">William Hill</option><option value="marathon">Marathonbet</option><option value="betway">Betway</option><option value="bwin">Bwin</option><option value="10bet">10Bet</option></select></div>
     <div><label for="sExtra">Pasar tambahan The Odds API</label><select id="sExtra"><option value="0">Tidak (hemat kuota)</option><option value="1">Ya (BTTS, DNB, alt lines, babak 1)</option></select></div>
   </div>
   <p class="xs mut">Key disimpan hanya di browser ini. <span id="quota"></span></p>
@@ -246,7 +247,7 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
-const DEF={afKey:'',oaKey:'',fmt:'dec',bank:1000000,kelly:0.25,maxStake:3,minEdge:3,minProb:12,minOdds:1.3,maxOdds:10,regions:'eu',extra:'0',wMkt:0.4,wLive:0.5,liveInt:60,rho:-0.08,f1:0.45};
+const DEF={afKey:'',oaKey:'',fmt:'dec',bank:1000000,kelly:0.25,maxStake:3,minEdge:3,minProb:12,minOdds:1.3,maxOdds:10,regions:'eu',extra:'0',myBook:'',wMkt:0.4,wLive:0.5,liveInt:60,rho:-0.08,f1:0.45};
 /* ===== ISI SEKALI DI SINI (opsional) — lihat catatan di chat soal keamanan key ===== */
 const CONFIG={afKey:'',oaKey:'',bank:1000000,fmt:'dec'};
 let S=Object.assign({},DEF,{bank:CONFIG.bank,fmt:CONFIG.fmt},LS.get('ab_set',{}));
@@ -445,6 +446,11 @@ function normOA(ev){const out=[];const H=ev.home_team,Aw=ev.away_team;const side
     else if(k==='draw_no_bet'){mk='DNB';sel=side(o.name)}
     if(mk&&sel&&o.price>1)out.push({k:key(mk,sel,line),mk,sel,line,book:b.title+' ·OA',odd:o.price,src:'OA'})})));return out;}
 
+/* ---------- bandar pilihan ---------- */
+const myBookOn=()=>!!(S.myBook&&S.myBook.trim());
+const isMyBook=b=>myBookOn()&&normName(b).replace(/ /g,'').includes(normName(S.myBook).replace(/ /g,''));
+function oddsIndex(list){const idx={};list.forEach(o=>{const i=idx[o.k]=idx[o.k]||{best:0,book:'',n:0,sum:0,o,my:null,myBook:''};i.n++;i.sum+=o.odd;if(o.odd>i.best){i.best=o.odd;i.book=o.book}if(isMyBook(o.book)&&(!i.my||o.odd>i.my)){i.my=o.odd;i.myBook=o.book}});
+  Object.values(idx).forEach(i=>{i.avg=i.sum/i.n;i.price=myBookOn()?i.my:i.best;i.pbook=myBookOn()?i.myBook:i.book});return idx}
 /* ---------- state ---------- */
 let A=null;
 function newA(o){return Object.assign({home:'',away:'',src:{},adj:{h:0,a:0},inj:{h:[],a:[]},odds:[],userOdds:{},notes:[],errors:[],cor:null,card:null,data:{},tab:'sum'},o)}
@@ -479,13 +485,13 @@ function compute(){let m,cat;
   if(A.live){A.cons=consensus(A.odds);const lam=liveLam();A.lam=lam;m=buildLive(lam);A.m=m;cat=catalogLive(m)}
   else{const lam=blend();A.lam=lam;m=buildModel(lam.lh,lam.la);A.m=m;cat=catalog(m)}A.odds.forEach(o=>{if(!cat.has(o.k)){const s=makeSel(o.mk,o.sel,o.line);if(s)cat.set(s.k,s)}});
   Object.keys(A.userOdds).forEach(k=>{if(!cat.has(k)){const [mk,sel,l]=k.split('|');const s=makeSel(mk,sel,l===''?null:+l);if(s)cat.set(s.k,s)}});
-  const idx={};A.odds.forEach(o=>{const i=idx[o.k]=idx[o.k]||{best:0,book:'',n:0,sum:0};i.n++;i.sum+=o.odd;if(o.odd>i.best){i.best=o.odd;i.book=o.book}});Object.values(idx).forEach(i=>i.avg=i.sum/i.n);A.oidx=idx;
+  const idx=oddsIndex(A.odds);A.oidx=idx;
   A.cons=consensus(A.odds);
   A.rows=[...cat.values()].map(s=>{const [W,L]=evalSel(s,m);return{...s,W,L,fair:W>0?1+L/W:Infinity}});
   A.rowMap=Object.fromEntries(A.rows.map(r=>[r.k,r]));
   A.rows.forEach(r=>scoreRow(r));
   A.q=['stat','form','xg','elo','market'].filter(k=>A.src[k]).length+(A.data.lu&&A.data.lu.length?1:0)+(A.src.manual?1:0);}
-function scoreRow(r){const u=A.userOdds[r.k],i=A.oidx[r.k];r.odd=u||(i?i.best:null);r.oddSrc=u?'Odds Anda':(i?i.book:'');
+function scoreRow(r){const u=A.userOdds[r.k],i=A.oidx[r.k];r.odd=u||(i&&i.price?i.price:null);r.oddSrc=u?'Odds Anda':(i&&i.price?i.pbook:'');
   r.ev=r.odd?r.W*(r.odd-1)-r.L:null;
   r.kelly=r.odd&&r.W+r.L>0?Math.max(0,(r.W*(r.odd-1)-r.L)/((r.odd-1)*(r.W+r.L))):0;
   const c=A.cons[gkey(r.mk,r.sel,r.line)];r.mp=c&&c.fair[r.sel]!=null?c.fair[r.sel]:null;r.mpSrc=c?c.src:'';
@@ -656,11 +662,11 @@ function targetsList(){const targets=[];const pick=(mk,sels,line)=>{const rs=sel
 function renderRec(){const all=recsAll();const me=1+S.minEdge/100;const hero=all.find(r=>r.W>=0.33)||all[0];const rest=all.filter(r=>r!==hero);
   const grp={aman:rest.filter(r=>r.cat==='aman'),value:rest.filter(r=>r.cat==='value'),spek:rest.filter(r=>r.cat==='spek')};
   const tg=targetsList();
-  let verdict;if(all.length)verdict='<div class="verdict go"><b>'+all.length+' bet layak diambil</b><span>Odds saat ini di atas harga wajar model (edge ≥ '+S.minEdge+'%). Total stake disarankan '+rp(all.slice(0,5).reduce((a,r)=>a+stake(r),0))+' untuk 5 teratas.</span></div>';
+  let verdict;const bkNote=myBookOn()?'<p class="xs mut" style="margin:6px 2px 0">Odds yang dipakai: hanya '+esc(S.myBook)+(A.live?' (odds live API mungkin dari sumber lain)':'')+'. Harga wajar tetap dihitung dari semua bandar.</p>':'';if(all.length)verdict='<div class="verdict go"><b>'+all.length+' bet layak diambil</b><span>Odds saat ini di atas harga wajar model (edge ≥ '+S.minEdge+'%). Total stake disarankan '+rp(all.slice(0,5).reduce((a,r)=>a+stake(r),0))+' untuk 5 teratas.</span></div>';
   else if(A.odds.length)verdict='<div class="verdict no"><b>Lewati dulu</b><span>Tidak ada odds yang memberi keuntungan harapan menurut model. Tidak bertaruh juga keputusan yang benar — atau cek tabel odds minimal di bawah untuk bandar Anda.</span></div>';
   else verdict='<div class="verdict mid"><b>Belum ada odds</b><span>Pakai tabel "Pick model" di bawah: ambil hanya kalau bandar Anda memberi odds ≥ angka minimal.</span></div>';
   const sec=(t,sub,l)=>l.length?'<div class="card"><h2>'+t+'</h2><p class="xs mut" style="margin-top:-4px">'+sub+'</p>'+l.slice(0,6).map(r=>recCard(r)).join('')+'</div>':'';
-  $('#tRec').innerHTML=verdict+(hero?'<div class="card"><h2>Pick utama</h2>'+recCard(hero,true)+'<div class="row" style="margin-top:8px"><button id="bCopy">Salin semua rekomendasi</button><span id="cpMsg" class="xs mut"></span></div></div>':'')+
+  $('#tRec').innerHTML=bkNote+verdict+(hero?'<div class="card"><h2>Pick utama</h2>'+recCard(hero,true)+'<div class="row" style="margin-top:8px"><button id="bCopy">Salin semua rekomendasi</button><span id="cpMsg" class="xs mut"></span></div></div>':'')+
   sec('Peluang tinggi','Peluang menang ≥ 58% — cocok untuk stake normal.',grp.aman)+sec('Value','Peluang sedang dengan harga bagus.',grp.value)+sec('Spekulatif','Odds tinggi, sering kalah — stake kecil saja.',grp.spek)+
   '<div class="card"><h2>Pick model + odds minimal</h2><p class="sm mut">Untuk bandar Anda sendiri: pilihan paling mungkin menurut model. Ambil hanya jika odds yang ditawarkan ≥ angka minimal (harga wajar + edge '+S.minEdge+'%).</p><div class="scroll"><table><tr><th>Pilihan</th><th class="n">Peluang</th><th class="n">Ambil jika ≥</th></tr>'+
   tg.map(r=>'<tr><td>'+esc(r.label)+'<span class="bk xs mut"> '+esc(GROUPS[r.mk])+'</span></td><td class="n">'+pct(r.W,1)+'</td><td class="n"><b>'+fmtOdd(r.W>0?1+(r.L+(me-1))/r.W:null)+'</b></td></tr>').join('')+'</table></div>'+
@@ -692,8 +698,8 @@ async function scanDay(){const out=$('#scanOut');const keep=A;const d=$('#fDate'
       if(n%8===0){out.innerHTML='<p class="sm mut"><span class="spin"></span> menghitung '+n+' laga…</p>';await new Promise(r=>setTimeout(r,0))}
       A=newA({home:f.teams.home.name,away:f.teams.away.name});A.odds=normAF({response:[it]});const cons=consensus(A.odds);const x=cons['1X2|'];if(!x||x.n<2)continue;used++;
       const ou=mainOU(cons);const b=fitMarket(x.fair,ou?ou.l:2.5,ou?ou.v.fair.O:null);const m=buildModel(b.lh,b.la);A.m=m;A.cons=cons;
-      const idx={};A.odds.forEach(o=>{const i=idx[o.k]=idx[o.k]||{best:0,book:'',n:0,sum:0,o};i.n++;i.sum+=o.odd;if(o.odd>i.best){i.best=o.odd;i.book=o.book}});
-      Object.entries(idx).forEach(([k,i])=>{if(i.n<3)return;i.avg=i.sum/i.n;if(i.best/i.avg>1.25)return;const s=makeSel(i.o.mk,i.o.sel,i.o.line);if(!s)return;const [W,L]=evalSel(s,m);
+      const idx=oddsIndex(A.odds);
+      Object.entries(idx).forEach(([k,i])=>{if(i.n<3||!i.price)return;i.best=i.price;i.book=i.pbook;if(i.best/i.avg>1.25)return;const s=makeSel(i.o.mk,i.o.sel,i.o.line);if(!s)return;const [W,L]=evalSel(s,m);
         const ev=W*(i.best-1)-L;if(ev<S.minEdge/100||W<S.minProb/100||i.best<S.minOdds||i.best>S.maxOdds||W+L<0.05)return;const c=cons[gkey(s.mk,s.sel,s.line)];const mp=c?c.fair[s.sel]:null;const evS=mp!=null&&(c.n>=3||isSharp(c.src))?mp*i.best-1:null;if(evS!=null&&evS<-0.02)return;
         res.push({fid:f.fixture.id,home:A.home,away:A.away,lg:f.league.country+' · '+f.league.name,time:f.fixture.date,label:s.label,mk:s.mk,W,L,odd:i.best,book:i.book,avg:i.avg,nb:i.n,ev,evS,mp,src:x.src,fair:W>0?1+L/W:null,sc:(evS!=null&&evS>0?2:0)+(x.src.match(/pinnacle/i)?1:0)+ev*5})})}
     A=keep;res.sort((p,q)=>q.sc-p.sc);const top=[];const per={};res.forEach(r=>{per[r.fid]=(per[r.fid]||0)+1;if(per[r.fid]<=2&&top.length<20)top.push(r)});
@@ -709,8 +715,8 @@ function renderMkt(){const order=Object.keys(GROUPS);const by={};A.rows.forEach(
     else if(['AH','OU','TTH','TTA','OU1H','OU2H','COR','CORH','CORA','CARD'].includes(mk))rs=rs.slice().sort((a,b)=>(a.line-b.line)||a.sel.localeCompare(b.sel));
     const bestEv=Math.max(...rs.map(r=>r.ev??-9));
     html+='<details class="grp"'+(MAIN.includes(mk)&&mk!=='DNB'?' open':'')+'><summary><span>'+esc(GROUPS[mk])+'</span>'+(bestEv>=S.minEdge/100?'<span class="tag a">value</span>':'')+'</summary>'+
-    '<div class="mrow hd"><span>Pilihan · peluang · fair</span><span class="r">Terbaik</span><span class="r">Odds Anda</span><span class="r">EV</span></div>'+
-    rs.map(r=>'<div class="mrow"><span>'+esc(r.label)+'<span class="bk">'+pct(r.W,1)+(r.W+r.L<0.999?' · push '+pct(1-r.W-r.L):'')+' · fair '+fmtOdd(r.fair)+(r.mp!=null?' · pasar '+pct(r.mp,1):'')+'</span></span><span class="r">'+(A.oidx[r.k]?fmtOdd(A.oidx[r.k].best)+'<span class="bk">'+esc(A.oidx[r.k].book.slice(0,12))+'</span>':'–')+'</span><input data-k="'+esc(r.k)+'" inputmode="decimal" value="'+(A.userOdds[r.k]?fmtOdd(A.userOdds[r.k]):'')+'" aria-label="Odds untuk '+esc(r.label)+'"><span class="ev '+(r.ev==null?'':r.ev>0?'p':'n')+'" id="ev_'+esc(r.k).replace(/[^a-zA-Z0-9]/g,'_')+'">'+(r.ev==null?'–':(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%')+'</span></div>').join('')+'</details>'});
+    '<div class="mrow hd"><span>Pilihan · peluang · fair</span><span class="r">'+(myBookOn()?esc(S.myBook):'Terbaik')+'</span><span class="r">Odds Anda</span><span class="r">EV</span></div>'+
+    rs.map(r=>'<div class="mrow"><span>'+esc(r.label)+'<span class="bk">'+pct(r.W,1)+(r.W+r.L<0.999?' · push '+pct(1-r.W-r.L):'')+' · fair '+fmtOdd(r.fair)+(r.mp!=null?' · pasar '+pct(r.mp,1):'')+'</span></span><span class="r">'+(A.oidx[r.k]&&A.oidx[r.k].price?fmtOdd(A.oidx[r.k].price)+'<span class="bk">'+esc(A.oidx[r.k].pbook.slice(0,12))+'</span>':'–')+'</span><input data-k="'+esc(r.k)+'" inputmode="decimal" value="'+(A.userOdds[r.k]?fmtOdd(A.userOdds[r.k]):'')+'" aria-label="Odds untuk '+esc(r.label)+'"><span class="ev '+(r.ev==null?'':r.ev>0?'p':'n')+'" id="ev_'+esc(r.k).replace(/[^a-zA-Z0-9]/g,'_')+'">'+(r.ev==null?'–':(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%')+'</span></div>').join('')+'</details>'});
   $('#tMkt').innerHTML=html;
   $('#tMkt').querySelectorAll('input[data-k]').forEach(inp=>{inp.onchange=()=>{const k=inp.dataset.k;const d=toDec(inp.value);if(d)A.userOdds[k]=d;else delete A.userOdds[k];const r=A.rowMap[k];if(r){scoreRow(r);const el=document.getElementById('ev_'+k.replace(/[^a-zA-Z0-9]/g,'_'));if(el){el.textContent=r.ev==null?'–':(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%';el.className='ev '+(r.ev==null?'':r.ev>0?'p':'n')}}renderSum();renderRec()}});
   const cs=()=>{const h=num($('#mcH').value),a=num($('#mcA').value),k=num($('#mkT').value);A.cor=h&&a?{h,a}:null;A.card=k||null;compute();renderAll()};['#mcH','#mcA','#mkT'].forEach(s=>$(s).onchange=cs);}
@@ -1015,10 +1021,10 @@ function betsCsv(){const bets=getBets();const h=['tanggal','laga','pasar','pilih
 function show(v){if(v!=='ana')stopLive();$('#vBet').classList.toggle('hide',v!=='bet');$('#mBet').classList.toggle('on',v==='bet');if(v==='bet')renderBets();$('#vLive').classList.toggle('hide',v!=='live');$('#mLive').classList.toggle('on',v==='live');$('#vApi').classList.toggle('hide',v!=='api');$('#vMan').classList.toggle('hide',v!=='man');$('#vAna').classList.toggle('hide',v!=='ana');document.querySelector('.seg').classList.toggle('hide',v==='ana');
   $('#mApi').classList.toggle('on',v==='api');$('#mMan').classList.toggle('on',v==='man');window.scrollTo(0,0);if(v!=='ana')lastView=v}
 let lastView='api';
-function loadSet(){$('#sAf').value=S.afKey;$('#sOa').value=S.oaKey;$('#sFmt').value=S.fmt;$('#sBank').value=S.bank;$('#sKelly').value=String(S.kelly);$('#sMax').value=S.maxStake;$('#sEdge').value=S.minEdge;$('#sMinP').value=S.minProb;$('#sMinO').value=S.minOdds;$('#sMaxO').value=S.maxOdds;$('#sReg').value=S.regions;$('#sExtra').value=S.extra;showQuota()}
+function loadSet(){$('#sAf').value=S.afKey;$('#sOa').value=S.oaKey;$('#sFmt').value=S.fmt;$('#sBank').value=S.bank;$('#sKelly').value=String(S.kelly);$('#sMax').value=S.maxStake;$('#sEdge').value=S.minEdge;$('#sMinP').value=S.minProb;$('#sMinO').value=S.minOdds;$('#sMaxO').value=S.maxOdds;$('#sReg').value=S.regions;$('#sExtra').value=S.extra;$('#sBook').value=S.myBook||'';showQuota()}
 $('#bSet').onclick=()=>$('#setPanel').classList.toggle('hide');
-$('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.trim();S.fmt=$('#sFmt').value;S.bank=num($('#sBank').value)||DEF.bank;S.kelly=+$('#sKelly').value;S.maxStake=num($('#sMax').value)??DEF.maxStake;S.minEdge=num($('#sEdge').value)??DEF.minEdge;S.minProb=num($('#sMinP').value)??DEF.minProb;S.minOdds=num($('#sMinO').value)||DEF.minOdds;S.maxOdds=num($('#sMaxO').value)||DEF.maxOdds;S.regions=$('#sReg').value;S.extra=$('#sExtra').value;
-  LS.set('ab_set',S);canFetch=null;$('#setPanel').classList.add('hide');if(A&&A.m){A.rows.forEach(scoreRow);renderAll()}};
+$('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.trim();S.fmt=$('#sFmt').value;S.bank=num($('#sBank').value)||DEF.bank;S.kelly=+$('#sKelly').value;S.maxStake=num($('#sMax').value)??DEF.maxStake;S.minEdge=num($('#sEdge').value)??DEF.minEdge;S.minProb=num($('#sMinP').value)??DEF.minProb;S.minOdds=num($('#sMinO').value)||DEF.minOdds;S.maxOdds=num($('#sMaxO').value)||DEF.maxOdds;S.regions=$('#sReg').value;S.extra=$('#sExtra').value;S.myBook=$('#sBook').value;
+  LS.set('ab_set',S);canFetch=null;$('#setPanel').classList.add('hide');if(A&&A.m){compute();renderAll()}};
 document.querySelectorAll('#setPanel input,#setPanel select').forEach(el=>el.addEventListener('change',()=>{const keep=$('#setPanel').classList.contains('hide');$('#bSave').click();if(!keep)$('#setPanel').classList.remove('hide');$('#saveMsg').textContent='Tersimpan otomatis.'}));
 $('#bClear').onclick=()=>{pruneCache();mem.clear();$('#quota').textContent='Cache dihapus.'};
 $('#mApi').onclick=()=>show('api');$('#mMan').onclick=()=>show('man');$('#bBack').onclick=()=>show(lastView);
