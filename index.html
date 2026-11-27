@@ -120,7 +120,8 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
     <div><label for="sBank">Modal (Rp)</label><input id="sBank" type="number" inputmode="numeric"></div>
     <div><label for="sKelly">Fraksi Kelly</label><select id="sKelly"><option value="0.1">1/10 (sangat aman)</option><option value="0.25">1/4 (disarankan)</option><option value="0.5">1/2 (agresif)</option></select></div>
     <div><label for="sMax">Maks stake / bet (% modal)</label><input id="sMax" type="number" step="0.5" inputmode="decimal"></div>
-    <div><label for="sEdge">Min. edge (EV %)</label><input id="sEdge" type="number" step="0.5" inputmode="decimal"></div>
+    <div><label for="sEdge">Min. edge pra-laga (EV %)</label><input id="sEdge" type="number" step="0.5" inputmode="decimal"></div>
+    <div><label for="sEdgeL">Min. edge live (EV %)</label><input id="sEdgeL" type="number" step="0.5" inputmode="decimal"></div>
     <div><label for="sMinP">Min. peluang menang (%)</label><input id="sMinP" type="number" step="1" inputmode="decimal"></div>
     <div><label for="sMinO">Odds min (desimal)</label><input id="sMinO" type="number" step="0.05" inputmode="decimal"></div>
     <div><label for="sMaxO">Odds maks (desimal)</label><input id="sMaxO" type="number" step="0.5" inputmode="decimal"></div>
@@ -249,10 +250,11 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
-const DEF={afKey:'',oaKey:'',fmt:'dec',bank:1000000,kelly:0.25,maxStake:3,minEdge:3,minProb:12,minOdds:1.3,maxOdds:10,regions:'eu',extra:'0',myBook:'',wMkt:0.4,wLive:0.5,liveInt:60,rho:-0.08,f1:0.45};
+const DEF={afKey:'',oaKey:'',fmt:'dec',bank:1000000,kelly:0.25,maxStake:3,minEdge:3,minProb:12,minOdds:1.3,maxOdds:10,regions:'eu',extra:'0',myBook:'',wMkt:0.4,wLive:0.75,minEdgeLive:6,liveInt:60,rho:-0.08,f1:0.45};
 /* ===== ISI SEKALI DI SINI (opsional) — lihat catatan di chat soal keamanan key ===== */
 const CONFIG={afKey:'',oaKey:'',bank:1000000,fmt:'dec'};
 let S=Object.assign({},DEF,{bank:CONFIG.bank,fmt:CONFIG.fmt},LS.get('ab_set',{}));
+if((S.v||0)<2){S.wLive=0.75;S.minEdgeLive=6;S.v=2;LS.set('ab_set',S)}
 if(!S.afKey&&CONFIG.afKey)S.afKey=CONFIG.afKey;if(!S.oaKey&&CONFIG.oaKey)S.oaKey=CONFIG.oaKey;
 const pct=(x,d=0)=>isFinite(x)?(x*100).toFixed(d)+'%':'–';
 const rp=x=>'Rp '+Math.round(x).toLocaleString('id-ID');
@@ -498,8 +500,20 @@ function scoreRow(r){const u=A.userOdds[r.k],i=A.oidx[r.k];r.odd=u||(i&&i.price?
   r.kelly=r.odd&&r.W+r.L>0?Math.max(0,(r.W*(r.odd-1)-r.L)/((r.odd-1)*(r.W+r.L))):0;
   const c=A.cons[gkey(r.mk,r.sel,r.line)];r.mp=c&&c.fair[r.sel]!=null?c.fair[r.sel]:null;r.mpSrc=c?c.src:'';
   r.evS=r.odd&&r.mp!=null&&c&&(c.n>=3||isSharp(c.src))?r.mp*r.odd-1:null;}
-function recs(){const minE=S.minEdge/100,minP=S.minProb/100;
-  const c=A.rows.filter(r=>r.odd&&r.ev!=null&&r.ev>=minE&&r.W>=minP&&r.odd>=S.minOdds&&r.odd<=S.maxOdds&&r.W+r.L>0.05);
+/* ---------- pengaman rekomendasi live ---------- */
+const LIVE_SAFE=['1X2','DC','DNB','OU','AHL','NG','BTTS','TTH','TTA','GN','COR','CARD'];
+function liveGuard(){const L=A.live,g={ok:true,why:[]};if(!L)return g;
+  if(L.u>=93){g.ok=false;g.why.push('Menit akhir — odds terlalu cepat berubah.')}
+  if(L.lastEv!=null&&L.elapsed!=null&&L.elapsed-L.lastEv<3){g.ok=false;g.why.push('Ada gol/kartu merah '+(L.elapsed-L.lastEv)+' menit lalu — odds bandar belum stabil, tunggu 3 menit.')}
+  const o=A.liveOddsMeta;if(o){if(o.age!=null&&o.age>150){g.ok=false;g.why.push('Odds live terakhir diperbarui '+Math.round(o.age/60)+' menit lalu (basi).')}
+    if(o.el!=null&&L.elapsed!=null&&L.elapsed-o.el>=3){g.ok=false;g.why.push('Odds live tertinggal '+(L.elapsed-o.el)+' menit dari jalannya laga.')}
+    if(o.scoreMismatch){g.ok=false;g.why.push('Skor di data odds berbeda dengan skor laga — odds belum menyesuaikan gol terakhir.')}}
+  return g}
+function liveOk(r){if(!A.live)return true;if(!A.guard||!A.guard.ok)return false;if(r.oddSrc==='Odds Anda')return r.ev<=0.2;
+  if(!LIVE_SAFE.includes(r.mk))return false;if(r.ev>0.15)return false;if(r.mp!=null&&Math.abs(r.W-r.mp)>0.12)return false;return true}
+function liveHidden(){if(!A.live||!A.guard||!A.guard.ok)return 0;const minE=Math.max(S.minEdge,S.minEdgeLive)/100;return A.rows.filter(r=>r.odd&&r.ev!=null&&r.ev>=minE&&r.oddSrc!=='Odds Anda'&&!liveOk(r)).length}
+function recs(){const minE=(A.live?Math.max(S.minEdge,S.minEdgeLive):S.minEdge)/100,minP=S.minProb/100;
+  const c=A.rows.filter(r=>r.odd&&r.ev!=null&&r.ev>=minE&&r.W>=minP&&r.odd>=S.minOdds&&r.odd<=S.maxOdds&&r.W+r.L>0.05&&liveOk(r));
   c.forEach(r=>{let s=0;if(r.evS!=null){if(r.evS>0)s+=2;else if(r.evS<-0.04)s-=2}if(r.ev>0.08)s+=1;if(r.ev>0.25)s-=1;s+=A.q>=3?1:A.q<=1?-1:0;if(r.mp!=null&&r.W-r.mp>0.12)s-=1;r.conf=s>=3?'Tinggi':s>=1?'Sedang':'Rendah';r.cs=s;r.rate=rateRow(r)});
   c.sort((a,b)=>(b.cs-a.cs)||(b.ev-a.ev));
   return{main:c.filter(r=>MAIN.includes(r.mk)).slice(0,4),side:c.filter(r=>!MAIN.includes(r.mk)).slice(0,8),all:c.length};}
@@ -644,8 +658,8 @@ function reasonsFor(r){const out=[],m=A.m;
   if(r.mp!=null&&r.W-r.mp>0.12)out.push('Selisih model vs pasar besar ('+((r.W-r.mp)*100).toFixed(0)+' poin): cek berita/lineup dulu — sering pasar tahu sesuatu.');
   return out}
 function catOf(r){return r.W>=0.58?'aman':r.odd>3.6?'spek':'value'}
-function recsAll(){const minE=S.minEdge/100,minP=S.minProb/100;
-  const c=A.rows.filter(r=>r.odd&&r.ev!=null&&r.ev>=minE&&r.W>=minP&&r.odd>=S.minOdds&&r.odd<=S.maxOdds&&r.W+r.L>0.05);
+function recsAll(){const minE=(A.live?Math.max(S.minEdge,S.minEdgeLive):S.minEdge)/100,minP=S.minProb/100;
+  const c=A.rows.filter(r=>r.odd&&r.ev!=null&&r.ev>=minE&&r.W>=minP&&r.odd>=S.minOdds&&r.odd<=S.maxOdds&&r.W+r.L>0.05&&liveOk(r));
   c.forEach(r=>{let s=0;if(r.evS!=null){if(r.evS>0)s+=2;else if(r.evS<-0.04)s-=2}if(r.ev>0.08)s+=1;if(r.ev>0.25)s-=1;s+=A.q>=3?1:A.q<=1?-1:0;if(r.mp!=null&&r.W-r.mp>0.12)s-=1;r.conf=s>=3?'Tinggi':s>=1?'Sedang':'Rendah';r.cs=s;r.rate=rateRow(r);r.cat=catOf(r)});
   c.sort((a,b)=>(b.rate-a.rate)||(b.ev*Math.sqrt(b.W)-a.ev*Math.sqrt(a.W)));
   const seen=new Set();return c.filter(r=>{const g=r.mk+'|'+(r.mk==='CS'?'':r.sel);if(seen.has(g))return false;seen.add(g);return true})}
@@ -664,11 +678,11 @@ function targetsList(){const targets=[];const pick=(mk,sels,line)=>{const rs=sel
 function renderRec(){const all=recsAll();const me=1+S.minEdge/100;const hero=all.find(r=>r.W>=0.33)||all[0];const rest=all.filter(r=>r!==hero);
   const grp={aman:rest.filter(r=>r.cat==='aman'),value:rest.filter(r=>r.cat==='value'),spek:rest.filter(r=>r.cat==='spek')};
   const tg=targetsList();
-  let verdict;const bkNote=myBookOn()?'<p class="xs mut" style="margin:6px 2px 0">Odds yang dipakai: hanya '+esc(S.myBook)+(A.live?' (odds live API mungkin dari sumber lain)':'')+'. Harga wajar tetap dihitung dari semua bandar.</p>':'';if(all.length)verdict='<div class="verdict go"><b>'+all.length+' bet layak diambil</b><span>Odds saat ini di atas harga wajar model (edge ≥ '+S.minEdge+'%). Total stake disarankan '+rp(all.slice(0,5).reduce((a,r)=>a+stake(r),0))+' untuk 5 teratas.</span></div>';
+  let verdict;const gNote=A.live&&A.guard&&!A.guard.ok?'<div class="note err" style="margin-top:10px"><b>Rekomendasi live ditahan.</b> '+esc(A.guard.why.join(' '))+'</div>':A.live&&liveHidden()?'<p class="xs mut" style="margin:8px 2px 0">'+liveHidden()+' pilihan disembunyikan karena selisih model vs pasar terlalu besar atau EV tidak wajar.</p>':'';const bkNote=myBookOn()?'<p class="xs mut" style="margin:6px 2px 0">Odds yang dipakai: hanya '+esc(S.myBook)+(A.live?' (odds live API mungkin dari sumber lain)':'')+'. Harga wajar tetap dihitung dari semua bandar.</p>':'';if(all.length)verdict='<div class="verdict go"><b>'+all.length+' bet layak diambil</b><span>Odds saat ini di atas harga wajar model (edge ≥ '+S.minEdge+'%). Total stake disarankan '+rp(all.slice(0,5).reduce((a,r)=>a+stake(r),0))+' untuk 5 teratas.</span></div>';
   else if(A.odds.length)verdict='<div class="verdict no"><b>Lewati dulu</b><span>Tidak ada odds yang memberi keuntungan harapan menurut model. Tidak bertaruh juga keputusan yang benar — atau cek tabel odds minimal di bawah untuk bandar Anda.</span></div>';
   else verdict='<div class="verdict mid"><b>Belum ada odds</b><span>Pakai tabel "Pick model" di bawah: ambil hanya kalau bandar Anda memberi odds ≥ angka minimal.</span></div>';
   const sec=(t,sub,l)=>l.length?'<div class="card"><h2>'+t+'</h2><p class="xs mut" style="margin-top:-4px">'+sub+'</p>'+l.slice(0,6).map(r=>recCard(r)).join('')+'</div>':'';
-  $('#tRec').innerHTML=bkNote+verdict+(hero?'<div class="card"><h2>Pick utama</h2>'+recCard(hero,true)+'<div class="row" style="margin-top:8px"><button id="bCopy">Salin semua rekomendasi</button><span id="cpMsg" class="xs mut"></span></div></div>':'')+
+  $('#tRec').innerHTML=gNote+bkNote+verdict+(hero?'<div class="card"><h2>Pick utama</h2>'+recCard(hero,true)+'<div class="row" style="margin-top:8px"><button id="bCopy">Salin semua rekomendasi</button><span id="cpMsg" class="xs mut"></span></div></div>':'')+
   sec('Peluang tinggi','Peluang menang ≥ 58% — cocok untuk stake normal.',grp.aman)+sec('Value','Peluang sedang dengan harga bagus.',grp.value)+sec('Spekulatif','Odds tinggi, sering kalah — stake kecil saja.',grp.spek)+
   '<div class="card"><h2>Pick model + odds minimal</h2><p class="sm mut">Untuk bandar Anda sendiri: pilihan paling mungkin menurut model. Ambil hanya jika odds yang ditawarkan ≥ angka minimal (harga wajar + edge '+S.minEdge+'%).</p><div class="scroll"><table><tr><th>Pilihan</th><th class="n">Peluang</th><th class="n">Ambil jika ≥</th></tr>'+
   tg.map(r=>'<tr><td>'+esc(r.label)+'<span class="bk xs mut"> '+esc(GROUPS[r.mk])+'</span></td><td class="n">'+pct(r.W,1)+'</td><td class="n"><b>'+fmtOdd(r.W>0?1+(r.L+(me-1))/r.W:null)+'</b></td></tr>').join('')+'</table></div>'+
@@ -871,7 +885,9 @@ function catalogLive(m){const L=A.live,cur=L.score,g=cur.h+cur.a;const out=new M
 function liveSidebetMu(){const L=A.live;const rem=liveShare(L.u,96),done=1-rem;const pc=L.preCor||{h:5.3,a:4.3},pk=L.preCard||4.2;
   const pace=(now,pre)=>done>=0.2?0.5*pre+0.5*(now/done):pre;
   A.cor={h:rem*pace(L.corNow.h,pc.h),a:rem*pace(L.corNow.a,pc.a)};A.card=rem*pace(L.cardNow,pk);}
-function normLive(j){const out=[];const r=j&&j.response&&j.response[0];if(!r)return out;
+function normLive(j){const out=[];const r=j&&j.response&&j.response[0];A.liveOddsMeta=null;if(!r)return out;
+  try{const up=r.update?Date.parse(r.update):NaN;const st=r.fixture&&r.fixture.status;const gl=r.teams&&r.teams.home&&r.teams.home.goals!=null?{h:r.teams.home.goals,a:r.teams.away.goals}:null;
+    A.liveOddsMeta={age:isFinite(up)?(Date.now()-up)/1000:null,el:st&&st.elapsed!=null?st.elapsed:null,scoreMismatch:!!(gl&&A.live&&(gl.h!==A.live.score.h||gl.a!==A.live.score.a))}}catch(e){}
   const OUm=(val,hc)=>{const mm=val.match(/^(over|under)\s*([\d.]+)?/i);if(!mm)return null;const line=mm[2]!=null?+mm[2]:hc;return line!=null?{sel:mm[1][0].toUpperCase(),line}:null};
   (r.odds||[]).forEach(b=>{const n=String(b.name||'').toLowerCase();const rows=[];
     (b.values||[]).forEach(v=>{if(v.suspended)return;const o=num(v.odd);if(!(o>1))return;const val=String(v.value).trim(),lc=val.toLowerCase();const hc=v.handicap!=null&&v.handicap!==''?num(v.handicap):null;
@@ -897,6 +913,7 @@ function normLive(j){const out=[];const r=j&&j.response&&j.response[0];if(!r)ret
 function parseLiveFixture(f){const st=f.fixture.status;const L=A.live;L.status=st.short;L.elapsed=st.elapsed;L.u=uFromStatus(st.short,st.elapsed,st.extra);
   L.score={h:f.goals.home||0,a:f.goals.away||0};const hs=f.score&&f.score.halftime;L.ht=hs&&hs.home!=null?{h:hs.home,a:hs.away}:null;
   const ev=f.events||[];L.events=ev;L.red={h:0,a:0};L.cardNow=0;
+  L.lastEv=null;ev.forEach(e=>{const t=e.time&&e.time.elapsed;if(t!=null&&(e.type==='Goal'||(e.type==='Card'&&/red|second yellow/i.test(e.detail||''))))L.lastEv=Math.max(L.lastEv??0,t)});
   ev.forEach(e=>{if(e.type!=='Card')return;L.cardNow++;if(/red|second yellow/i.test(e.detail||'')){if(e.team.id===A.hid)L.red.h++;else L.red.a++}});
   const g=(arr,n)=>{const s=(arr||[]).find(x=>x.type===n);return s?num(String(s.value).replace('%','')):null};
   const st2=tid=>{const t=(f.statistics||[]).find(x=>x.team.id===tid);const a=t&&t.statistics;return a?{shots:g(a,'Total Shots'),sot:g(a,'Shots on Goal'),cor:g(a,'Corner Kicks'),pos:g(a,'Ball Possession'),xg:g(a,'expected_goals'),inbox:g(a,'Shots insidebox')}:{}};
@@ -933,7 +950,7 @@ async function liveAnalyze(id){const f=LFX.find(x=>x.fixture.id===id);if(!f)retu
 async function liveRefresh(){if(!A||!A.live||!A.fid)return;
   const r=await pool({fx:()=>afGet('fixtures',{id:A.fid},0.4),od:()=>afGet('odds/live',{fixture:A.fid},0.4)},2);
   if(r.fx&&r.fx.response&&r.fx.response[0])parseLiveFixture(r.fx.response[0]);
-  A.odds=normLive(r.od);A.cons=consensus(A.odds);liveSidebetMu();liveSnap();compute();
+  A.odds=normLive(r.od);A.cons=consensus(A.odds);liveSidebetMu();liveSnap();A.guard=liveGuard();compute();
   const t=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});setStatus('Update '+t+' · '+(A.odds.length?A.odds.length+' odds live':'tanpa odds live'));renderAll();
   if(['FT','AET','PEN'].includes(A.live.status))stopLive()}
 function stopLive(){if(liveTimer){clearInterval(liveTimer);liveTimer=null}const s=$('#lvAuto');if(s)s.value='0'}
@@ -947,7 +964,7 @@ function liveManual(){const g=id=>num($(id).value);const mn=clamp(g('#lmMin')??0
   add('1X2','H',null,toDec($('#lo1').value));add('1X2','D',null,toDec($('#loX').value));add('1X2','A',null,toDec($('#lo2').value));
   const ol=g('#loL');if(ol!=null){add('OU','O',ol,toDec($('#loO').value));add('OU','U',ol,toDec($('#loU').value))}
   const al=g('#laL');if(al!=null){add('AHL','H',al,toDec($('#laH').value));add('AHL','A',-al,toDec($('#laA').value))}
-  A.live.pre.lh=A.live.pre.lh;A.cons=consensus(A.odds);liveSidebetMu();A.live.mom={h:0,a:0,since:0};compute();show('ana');setStatus('Live manual — ubah angka lalu analisis ulang untuk update');renderAll()}
+  A.live.pre.lh=A.live.pre.lh;A.cons=consensus(A.odds);liveSidebetMu();A.live.mom={h:0,a:0,since:0};A.guard=liveGuard();compute();show('ana');setStatus('Live manual — ubah angka lalu analisis ulang untuk update');renderAll()}
 function renderLiveSum(){const L=A.live,m=A.m;const h=R1('1X2','H'),d=R1('1X2','D'),a=R1('1X2','A'),nh=R1('NG','H'),nn=R1('NG','N'),na=R1('NG','A'),g10=R1('GN','Y',10);
   const f=L.f||{};const x2=v=>'×'+(v||1).toFixed(2);const S2=L.stats;const sv=(s,k)=>s&&s[k]!=null?s[k]:'–';
   const ev=(L.events||[]).filter(e=>e.type==='Goal'||e.type==='Card'||e.type==='subst').map(e=>({...e,_t:((e.time&&e.time.elapsed)||0)+((e.time&&e.time.extra)||0)/100})).sort((x,y)=>y._t-x._t).slice(0,14);
@@ -958,7 +975,7 @@ function renderLiveSum(){const L=A.live,m=A.m;const h=R1('1X2','H'),d=R1('1X2','
   '<p class="xs mut" style="margin:10px 0 0">Gol berikutnya</p><div class="bar" style="height:28px"><div style="width:'+nh.W*100+'%;background:var(--pitch2)">'+pct(nh.W)+'</div><div style="width:'+nn.W*100+'%;background:#7d8a83">'+pct(nn.W)+'</div><div style="width:'+na.W*100+'%;background:#2d6f9e">'+pct(na.W)+'</div></div>'+
   '<div class="row xs mut" style="justify-content:space-between"><span>'+esc(A.home)+'</span><span>Tidak ada gol lagi</span><span>'+esc(A.away)+'</span></div>'+
   '<div class="kpis" style="margin-top:12px"><div class="kpi"><b>'+(L.score.h+L.score.a+m.Lh+m.La).toFixed(2)+'</b><span>Perkiraan total gol akhir</span></div><div class="kpi"><b>'+(g10?pct(g10.W):'–')+'</b><span>Gol dalam 10 menit</span></div><div class="kpi"><b>'+m.Lh.toFixed(2)+' : '+m.La.toFixed(2)+'</b><span>Sisa gol (λ)</span></div><div class="kpi"><b>'+esc(fmtLine(fairLine(m,'AHL')).split(' ')[0])+'</b><span>Fair AH live home</span></div></div></div>'+
-  '<div class="card"><h2>Bet live teratas</h2>'+(rc.all?[...rc.main.slice(0,2),...rc.side.slice(0,3)].map(r=>recCard(r)).join(''):'<p class="sm mut">Belum ada value. '+(A.odds.length?'Odds live tidak memberi edge ≥ '+S.minEdge+'%.':'Masukkan odds live dari bandar Anda di tab Semua Pasar, atau lihat odds minimal di tab Rekomendasi.')+'</p>')+'</div>'+
+  '<div class="card"><h2>Bet live teratas</h2>'+(A.guard&&!A.guard.ok?'<div class="note err"><b>Rekomendasi ditahan.</b> '+esc(A.guard.why.join(' '))+'</div>':'')+(liveHidden()?'<p class="xs mut">'+liveHidden()+' pilihan disembunyikan: selisih model vs pasar terlalu besar atau EV tidak wajar (>15%) — biasanya tanda model belum menangkap sesuatu, bukan value.</p>':'')+(rc.all?[...rc.main.slice(0,2),...rc.side.slice(0,3)].map(r=>recCard(r)).join(''):'<p class="sm mut">Belum ada value. '+(A.odds.length?'Odds live tidak memberi edge ≥ '+S.minEdge+'%.':'Masukkan odds live dari bandar Anda di tab Semua Pasar, atau lihat odds minimal di tab Rekomendasi.')+'</p>')+'</div>'+
   '<div class="card"><h2>Statistik & tekanan</h2><div class="scroll"><table><tr><th></th><th class="n">'+esc(A.home.slice(0,12))+'</th><th class="n">'+esc(A.away.slice(0,12))+'</th></tr>'+
   [['Tembakan','shots'],['On target','sot'],['Dalam kotak','inbox'],['xG','xg'],['Corner','cor'],['Penguasaan %','pos']].map(([n,k])=>'<tr><td>'+n+'</td><td class="n">'+sv(S2.h,k)+'</td><td class="n">'+sv(S2.a,k)+'</td></tr>').join('')+
   '<tr><td>Kartu (total)</td><td class="n" colspan="2">'+L.cardNow+'</td></tr></table></div>'+
@@ -1048,9 +1065,9 @@ function betsCsv(){const bets=getBets();const h=['tanggal','laga','pasar','pilih
 function show(v){if(v!=='ana')stopLive();$('#vBet').classList.toggle('hide',v!=='bet');$('#mBet').classList.toggle('on',v==='bet');if(v==='bet')renderBets();$('#vLive').classList.toggle('hide',v!=='live');$('#mLive').classList.toggle('on',v==='live');$('#vApi').classList.toggle('hide',v!=='api');$('#vMan').classList.toggle('hide',v!=='man');$('#vAna').classList.toggle('hide',v!=='ana');document.querySelector('.seg').classList.toggle('hide',v==='ana');
   $('#mApi').classList.toggle('on',v==='api');$('#mMan').classList.toggle('on',v==='man');window.scrollTo(0,0);if(v!=='ana')lastView=v}
 let lastView='api';
-function loadSet(){$('#sAf').value=S.afKey;$('#sOa').value=S.oaKey;$('#sFmt').value=S.fmt;$('#sBank').value=S.bank;$('#sKelly').value=String(S.kelly);$('#sMax').value=S.maxStake;$('#sEdge').value=S.minEdge;$('#sMinP').value=S.minProb;$('#sMinO').value=S.minOdds;$('#sMaxO').value=S.maxOdds;$('#sReg').value=S.regions;$('#sExtra').value=S.extra;$('#sBook').value=S.myBook||'';showQuota()}
+function loadSet(){$('#sAf').value=S.afKey;$('#sOa').value=S.oaKey;$('#sFmt').value=S.fmt;$('#sBank').value=S.bank;$('#sKelly').value=String(S.kelly);$('#sMax').value=S.maxStake;$('#sEdge').value=S.minEdge;$('#sEdgeL').value=S.minEdgeLive;$('#sMinP').value=S.minProb;$('#sMinO').value=S.minOdds;$('#sMaxO').value=S.maxOdds;$('#sReg').value=S.regions;$('#sExtra').value=S.extra;$('#sBook').value=S.myBook||'';showQuota()}
 $('#bSet').onclick=()=>$('#setPanel').classList.toggle('hide');
-$('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.trim();S.fmt=$('#sFmt').value;S.bank=num($('#sBank').value)||DEF.bank;S.kelly=+$('#sKelly').value;S.maxStake=num($('#sMax').value)??DEF.maxStake;S.minEdge=num($('#sEdge').value)??DEF.minEdge;S.minProb=num($('#sMinP').value)??DEF.minProb;S.minOdds=num($('#sMinO').value)||DEF.minOdds;S.maxOdds=num($('#sMaxO').value)||DEF.maxOdds;S.regions=$('#sReg').value;S.extra=$('#sExtra').value;S.myBook=$('#sBook').value;
+$('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.trim();S.fmt=$('#sFmt').value;S.bank=num($('#sBank').value)||DEF.bank;S.kelly=+$('#sKelly').value;S.maxStake=num($('#sMax').value)??DEF.maxStake;S.minEdge=num($('#sEdge').value)??DEF.minEdge;S.minEdgeLive=num($('#sEdgeL').value)??DEF.minEdgeLive;S.minProb=num($('#sMinP').value)??DEF.minProb;S.minOdds=num($('#sMinO').value)||DEF.minOdds;S.maxOdds=num($('#sMaxO').value)||DEF.maxOdds;S.regions=$('#sReg').value;S.extra=$('#sExtra').value;S.myBook=$('#sBook').value;
   LS.set('ab_set',S);canFetch=null;$('#setPanel').classList.add('hide');if(A&&A.m){compute();renderAll()}};
 document.querySelectorAll('#setPanel input,#setPanel select').forEach(el=>el.addEventListener('change',()=>{const keep=$('#setPanel').classList.contains('hide');$('#bSave').click();if(!keep)$('#setPanel').classList.remove('hide');$('#saveMsg').textContent='Tersimpan otomatis.'}));
 $('#bClear').onclick=()=>{pruneCache();mem.clear();$('#quota').textContent='Cache dihapus.'};
