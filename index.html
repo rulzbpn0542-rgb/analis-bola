@@ -95,6 +95,7 @@ details.why ul{margin:4px 0 0;padding-left:18px;font-size:13px}details.why li{ma
 .verdict{border-radius:14px;padding:14px;margin:10px 0;display:grid;gap:4px}.verdict b{font:700 24px "Barlow Condensed",Inter}.verdict span{font-size:14px}
 .verdict.go{background:var(--pitch);color:#fff}.verdict.no{background:color-mix(in srgb,var(--bad) 14%,var(--card));}.verdict.mid{background:var(--chip)}
 .fx.scan{grid-template-columns:44px minmax(0,1fr) auto;align-items:start}
+ol.legs{margin:8px 0 0;padding-left:20px;font-size:14px}ol.legs li{margin:4px 0}
 footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
 @media(max-width:600px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid3{grid-template-columns:repeat(2,minmax(0,1fr))}.score .nm{font-size:18px}.score .xg{font-size:32px}}
 </style>
@@ -141,10 +142,11 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
     </div>
     <label for="fQ">Cari tim / liga</label><input id="fQ" type="search" placeholder="mis. Arsenal, Liga 1, Serie A">
     <div class="row" style="margin-top:10px"><button class="pri" id="bLoad">Muat jadwal</button><span id="fxInfo" class="sm mut"></span></div>
-    <div class="row" style="margin-top:8px"><button id="bScan">Pindai rekomendasi hari ini</button><select id="scPages" style="width:auto" aria-label="Jumlah halaman odds"><option value="3">3 halaman (±30 laga)</option><option value="6" selected>6 halaman (±60 laga)</option><option value="12">12 halaman (±120 laga)</option></select></div>
+    <div class="row" style="margin-top:8px"><button id="bScan">Pindai rekomendasi & parlay hari ini</button><select id="scPages" style="width:auto" aria-label="Jumlah halaman odds"><option value="3">3 halaman (±30 laga)</option><option value="6" selected>6 halaman (±60 laga)</option><option value="12">12 halaman (±120 laga)</option></select></div>
     <p class="xs mut">Pemindai: 1 request per halaman odds + 1 untuk jadwal.</p>
   </div>
   <div id="scanOut"></div>
+  <div id="parlayOut"></div>
   <div id="fxList"></div>
 </section>
 
@@ -687,25 +689,50 @@ function explainPre(){if(A.live||!A.m)return '';const m=A.m,H=A.home,W=A.away;co
   const o25=R1('OU','O',2.5).W,bt=R1('BTTS','Y').W;P.push(['Gol',`Peluang Over 2.5 ${pct(o25)}, BTTS ${pct(bt)}. `+(o25>0.58?'Condong laga terbuka dengan banyak gol.':o25<0.42?'Condong laga ketat dengan sedikit gol.':'Tidak ada kecenderungan kuat soal jumlah gol.')+(A.cor?' Perkiraan corner '+(A.cor.h+A.cor.a).toFixed(1)+'.':'')+(A.card?' Perkiraan kartu '+A.card.toFixed(1)+'.':'')+(A.ref&&A.ref.factor?' Wasit '+A.ref.name+' rata-rata '+A.ref.avg.toFixed(1)+' kartu dalam '+A.ref.n+' laga liga ini (pembanding liga '+A.ref.lgAvg.toFixed(1)+'), jadi perkiraan kartu dikali ×'+A.ref.factor.toFixed(2)+'.':A.ref?' Wasit '+A.ref.name+': data di liga ini belum cukup ('+A.ref.n+' laga).':'')]);
   const all=recsAll();P.push(['Kesimpulan',all.length?'Pilihan terbaik: '+all.slice(0,3).map(r=>r.label+' @ '+fmtOdd(r.odd)).join('; ')+'. Detail dan alasan ada di tab Rekomendasi.':(A.odds.length?'Odds yang tersedia sudah sesuai atau di bawah harga wajar — tidak ada bet yang benar-benar menguntungkan. Lebih baik lewati, atau tunggu pergerakan odds/lineup.':'Belum ada odds. Lihat tabel odds minimal di tab Rekomendasi untuk dibandingkan dengan bandar Anda.')]);
   return '<div class="card expl"><h2>Penjelasan analisis</h2>'+P.map(([t,s])=>'<h4>'+esc(t)+'</h4><p>'+esc(s)+'</p>').join('')+'<p class="xs mut">Ditulis otomatis dari data & model. Peluang bukan kepastian.</p></div>'}
+/* ---------- parlay ---------- */
+const PTIERS=[{id:'low',name:'Odds rendah',min:1.8,max:3.6,legs:[2,3],goal:'p'},{id:'mid',name:'Odds sedang',min:3.6,max:8.5,legs:[2,4],goal:'mix'},{id:'high',name:'Odds tinggi',min:8.5,max:35,legs:[3,5],goal:'ev'}];
+function riskOf(p){return p>=0.45?['Risiko rendah','g','Masuk akal untuk stake normal parlay.']:p>=0.25?['Risiko sedang','w','Lebih sering kalah daripada menang, tapi wajar untuk parlay.']:p>=0.1?['Risiko tinggi','b','Kebanyakan akan kalah — stake kecil saja.']:['Risiko sangat tinggi','b','Anggap seperti lotre: stake sangat kecil.']}
+function buildParlays(pool){const byF=new Map();pool.forEach(l=>{if(!byF.has(l.fid))byF.set(l.fid,[]);byF.get(l.fid).push(l)});
+  const fx=[...byF.values()].map(ls=>ls.sort((a,b)=>b.ev*Math.sqrt(b.W)-a.ev*Math.sqrt(a.W)).slice(0,2)).sort((a,b)=>b[0].ev*Math.sqrt(b[0].W)-a[0].ev*Math.sqrt(a[0].W)).slice(0,14);
+  if(fx.length<2)return null;const out={};
+  PTIERS.forEach(t=>{const cands=[];
+    const rec=(start,legs,O,P)=>{if(legs.length>=t.legs[0]&&O>=t.min&&O<=t.max){const ev=P*O-1;if(ev>0){const sc=t.goal==='p'?P+ev*0.3:t.goal==='mix'?ev*Math.sqrt(P):ev*Math.pow(P,0.25);cands.push({legs:legs.slice(),O,P,ev,sc})}}
+      if(legs.length>=t.legs[1]||O>t.max)return;for(let i=start;i<fx.length;i++)for(const l of fx[i]){legs.push(l);rec(i+1,legs,O*l.odd,P*l.W);legs.pop()}};
+    rec(0,[],1,1);cands.sort((a,b)=>b.sc-a.sc);const pick=[];for(const c of cands){if(pick.length>=2)break;if(pick.every(p=>c.legs.filter(l=>p.legs.includes(l)).length<Math.min(c.legs.length,p.legs.length)-0))pick.push(c)}
+    out[t.id]=pick});return out}
+function parlayStake(c){const f=Math.max(0,(c.P*(c.O-1)-(1-c.P))/(c.O-1))*S.kelly;return Math.min(f,0.01)*S.bank}
+function parlayText(c,t){return 'PARLAY '+t.name.toUpperCase()+' — total odds '+fmtOdd(c.O)+', peluang '+pct(c.P,1)+'\n'+c.legs.map((l,i)=>(i+1)+'. '+l.home+' vs '+l.away+': '+l.label+' @ '+fmtOdd(l.odd)+' ('+pct(l.W)+')').join('\n')+'\nStake saran: '+rp(parlayStake(c))}
+function renderParlays(pool){const box=$('#parlayOut');const P=buildParlays(pool);
+  if(!P){box.innerHTML='<div class="card"><h2>Parlay</h2><p class="sm mut">Belum cukup laga dengan pilihan bernilai untuk dirangkai (minimal 2 laga berbeda). Pindai lebih banyak halaman.</p></div>';return}
+  window.__parlays=[];let h='<div class="card"><h2>Rekomendasi parlay</h2><p class="xs mut">Tiap leg dari laga berbeda, hanya pasar tanpa push (1X2, O/U .5, BTTS, dll.), dan hanya leg yang odds-nya di atas harga wajar model. Peluang parlay = perkalian peluang tiap leg (dianggap saling lepas).</p>';
+  PTIERS.forEach(t=>{const list=P[t.id]||[];h+='<h3>'+t.name+' <span class="xs mut">(total '+fmtOdd(t.min)+'–'+fmtOdd(t.max)+')</span></h3>';
+    if(!list.length){h+='<p class="sm mut">Tidak ada kombinasi bernilai di rentang ini.</p>';return}
+    list.forEach(c=>{const r=riskOf(c.P);const id=window.__parlays.push({c,t})-1;
+      h+='<div class="rec"><div class="top"><div><div class="nm">'+c.legs.length+' leg · total odds '+fmtOdd(c.O)+'</div><div class="sm">Peluang menang <b>'+pct(c.P,1)+'</b> <span class="xs mut">(±1 dari '+Math.max(1,Math.round(1/c.P))+' kali)</span></div></div><div style="text-align:right"><div class="od">'+fmtOdd(c.O)+'</div><div class="ev p">EV +'+(c.ev*100).toFixed(1)+'%</div></div></div>'+
+        '<ol class="legs">'+c.legs.map(l=>'<li><b>'+esc(l.label)+'</b> @ '+fmtOdd(l.odd)+' <span class="xs mut">· '+pct(l.W)+' · '+esc(l.home)+' – '+esc(l.away)+' · '+esc(l.book)+'</span></li>').join('')+'</ol>'+
+        '<div class="tags"><span class="tag '+r[1]+'">'+r[0]+'</span><span class="tag a">Stake '+rp(parlayStake(c))+'</span><span class="tag">'+esc(r[2])+'</span></div>'+
+        '<div class="row" style="margin-top:8px"><button class="bPar" data-i="'+id+'" style="min-height:36px;font-size:13px">Salin parlay</button></div></div>'})});
+  h+='<p class="xs mut">Catatan: setiap leg tambahan melipatgandakan margin bandar. Parlay hanya masuk akal kalau semua leg-nya value — itu sebabnya daftar ini bisa kosong. Stake parlay dibatasi 1% modal.</p></div>';box.innerHTML=h}
 /* ---------- pemindai harian ---------- */
 let FXdate='';
 async function scanDay(){const out=$('#scanOut');const keep=A;const d=$('#fDate').value||today();const pages=+$('#scPages').value;
   try{if(!await testFetch()){out.innerHTML=envMsg();return}
     if(!FX.length||FXdate!==d)await loadFixtures();const fxMap=new Map(FX.map(f=>[f.fixture.id,f]));
     let items=[],total=1;for(let p=1;p<=Math.min(pages,total);p++){out.innerHTML='<p class="sm mut"><span class="spin"></span> mengambil odds halaman '+p+(total>1?'/'+total:'')+'…</p>';const j=await afGet('odds',{date:d,page:p},45);total=(j.paging&&j.paging.total)||1;items=items.concat(j.response||[])}
-    const res=[];let n=0,used=0;
+    const res=[],pool=[];let n=0,used=0;
     for(const it of items){const f=fxMap.get(it.fixture.id);if(!f||!['NS','TBD'].includes(f.fixture.status.short))continue;n++;
       if(n%8===0){out.innerHTML='<p class="sm mut"><span class="spin"></span> menghitung '+n+' laga…</p>';await new Promise(r=>setTimeout(r,0))}
       A=newA({home:f.teams.home.name,away:f.teams.away.name});A.odds=normAF({response:[it]});const cons=consensus(A.odds);const x=cons['1X2|'];if(!x||x.n<2)continue;used++;
       const ou=mainOU(cons);const b=fitMarket(x.fair,ou?ou.l:2.5,ou?ou.v.fair.O:null);const m=buildModel(b.lh,b.la);A.m=m;A.cons=cons;
       const idx=oddsIndex(A.odds);
       Object.entries(idx).forEach(([k,i])=>{if(i.n<3||!i.price)return;i.best=i.price;i.book=i.pbook;if(i.best/i.avg>1.25)return;const s=makeSel(i.o.mk,i.o.sel,i.o.line);if(!s)return;const [W,L]=evalSel(s,m);
+        if(W+L>0.995&&W>=0.3&&i.best>=1.15&&i.best<=6){const pe=W*(i.best-1)-L;if(pe>=0.005)pool.push({fid:f.fixture.id,home:A.home,away:A.away,label:s.label,mk:s.mk,W,odd:i.best,book:i.book,ev:pe})}
         const ev=W*(i.best-1)-L;if(ev<S.minEdge/100||W<S.minProb/100||i.best<S.minOdds||i.best>S.maxOdds||W+L<0.05)return;const c=cons[gkey(s.mk,s.sel,s.line)];const mp=c?c.fair[s.sel]:null;const evS=mp!=null&&(c.n>=3||isSharp(c.src))?mp*i.best-1:null;if(evS!=null&&evS<-0.02)return;
         res.push({fid:f.fixture.id,home:A.home,away:A.away,lg:f.league.country+' · '+f.league.name,time:f.fixture.date,label:s.label,mk:s.mk,W,L,odd:i.best,book:i.book,avg:i.avg,nb:i.n,ev,evS,mp,src:x.src,fair:W>0?1+L/W:null,sc:(evS!=null&&evS>0?2:0)+(x.src.match(/pinnacle/i)?1:0)+ev*5})})}
     A=keep;res.sort((p,q)=>q.sc-p.sc);const top=[];const per={};res.forEach(r=>{per[r.fid]=(per[r.fid]||0)+1;if(per[r.fid]<=2&&top.length<20)top.push(r)});
     out.innerHTML='<div class="card"><h2>Rekomendasi hari ini</h2><p class="xs mut">'+used+' laga dengan odds dipindai ('+items.length+' data odds, '+Math.min(pages,total)+' dari '+total+' halaman). Metode: harga wajar dari pasar 1X2 + O/U (acuan Pinnacle jika ada) diturunkan ke semua pasar, lalu dibandingkan dengan odds terbaik tiap bandar. Ketuk untuk analisis lengkap.</p>'+
       (top.length?top.map(r=>'<button class="fx scan" data-id="'+r.fid+'"><span class="t">'+esc(new Date(r.time).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}))+'</span><span><span class="xs mut">'+esc(r.lg)+'</span><br><span class="tm">'+esc(r.home)+' – '+esc(r.away)+'</span><br><span class="sm"><b>'+esc(r.label)+'</b> <span class="mut">· '+esc(GROUPS[r.mk]||r.mk)+'</span></span><br><span class="xs mut">Peluang '+pct(r.W)+' · wajar '+fmtOdd(r.fair)+' · '+esc(r.book)+' (rata-rata '+r.nb+' bandar '+fmtOdd(r.avg)+')'+(r.evS!=null&&r.evS>0?' · di atas harga tajam':'')+'</span></span><span style="text-align:right"><span class="sc">'+fmtOdd(r.odd)+'</span><br><span class="ev p">+'+(r.ev*100).toFixed(1)+'%</span></span></button>').join(''):'<p class="sm mut">Tidak ada value yang lolos filter di halaman yang dipindai. Coba pindai lebih banyak halaman, atau longgarkan Min. edge di Pengaturan.</p>')+'</div>';
-    window.scrollTo({top:out.offsetTop-10})}
+    renderParlays(pool);window.scrollTo({top:out.offsetTop-10})}
   catch(e){A=keep;out.innerHTML='<div class="note err">'+esc(e.message)+'</div>'}}
 function renderMkt(){const order=Object.keys(GROUPS);const by={};A.rows.forEach(r=>(by[r.mk]=by[r.mk]||[]).push(r));
   let html='<div class="card"><p class="sm mut" style="margin:0">Ketik odds dari bandar Anda di kolom <b>Odds Anda</b> (format '+({dec:'Desimal',hk:'HK',my:'Malay',id:'Indo'}[S.fmt])+') — EV dan rekomendasi langsung dihitung ulang.</p>'+
@@ -1028,7 +1055,7 @@ $('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.
 document.querySelectorAll('#setPanel input,#setPanel select').forEach(el=>el.addEventListener('change',()=>{const keep=$('#setPanel').classList.contains('hide');$('#bSave').click();if(!keep)$('#setPanel').classList.remove('hide');$('#saveMsg').textContent='Tersimpan otomatis.'}));
 $('#bClear').onclick=()=>{pruneCache();mem.clear();$('#quota').textContent='Cache dihapus.'};
 $('#mApi').onclick=()=>show('api');$('#mMan').onclick=()=>show('man');$('#bBack').onclick=()=>show(lastView);
-$('#bLoad').onclick=loadFixtures;$('#bScan').onclick=scanDay;$('#scanOut').onclick=e=>{const b=e.target.closest('.fx');if(b)analyzeFixture(+b.dataset.id)};$('#fQ').oninput=renderFixtures;$('#fLeague').onchange=renderFixtures;
+$('#bLoad').onclick=loadFixtures;$('#bScan').onclick=scanDay;$('#parlayOut').onclick=async e=>{const b=e.target.closest('.bPar');if(!b)return;const x=window.__parlays[+b.dataset.i];try{await navigator.clipboard.writeText(parlayText(x.c,x.t));b.textContent='Tersalin'}catch(err){b.textContent='Gagal menyalin'}};$('#scanOut').onclick=e=>{const b=e.target.closest('.fx');if(b)analyzeFixture(+b.dataset.id)};$('#fQ').oninput=renderFixtures;$('#fLeague').onchange=renderFixtures;
 $('#fxList').onclick=e=>{const b=e.target.closest('.fx');if(b)analyzeFixture(+b.dataset.id)};
 $('#bMan').onclick=analyzeManual;
 $('#mBet').onclick=()=>show('bet');$('#bUpd').onclick=updateBets;
