@@ -1015,14 +1015,19 @@ async function liveAnalyze(id){const f=LFX.find(x=>x.fixture.id===id);if(!f)retu
   show('ana');setStatus('<span class="spin"></span> mengambil data live…');parseLiveFixture(f);renderScore();
   try{const p=await livePre(f);if(p){A.live.pre=p;if(p.cor)A.live.preCor=p.cor;if(p.card)A.live.preCard=p.card}}catch(e){A.errors.push('pra-laga: '+e.message)}
   await liveRefresh()}
-async function liveRefresh(){if(!A||!A.live||!A.fid)return;
-  const r=await pool({fx:()=>afGet('fixtures',{id:A.fid},0.4),od:()=>afGet('odds/live',{fixture:A.fid},0.4)},2);
-  if(r.fx&&r.fx.response&&r.fx.response[0])parseLiveFixture(r.fx.response[0]);
+let liveBusy=false;
+async function liveRefresh(){if(!A||!A.live||!A.fid||liveBusy)return;liveBusy=true;const me=A;try{
+  const e0=A.errors.length;const r=await pool({fx:()=>afGet('fixtures',{id:A.fid},0.25),od:()=>afGet('odds/live',{fixture:A.fid},0.25)},2);if(A!==me)return;
+  const errs=A.errors.slice(e0);A.live.fetchErr=errs.find(x=>x.startsWith('fx:'))||null;A.live.oddsErr=errs.find(x=>x.startsWith('od:'))||null;
+  const f0=r.fx&&r.fx.response&&r.fx.response[0];
+  if(f0){parseLiveFixture(f0);const L=A.live;L.statsAvail=!!(f0.statistics&&f0.statistics.length);L.upd=Date.now();
+    const sig=JSON.stringify(L.stats);if(sig!==L.sig){L.sig=sig;L.sigAt=Date.now();L.sigMin=L.elapsed}}
+  else if(!A.live.fetchErr)A.live.fetchErr='Laga tidak ditemukan di API.';
   A.odds=normLive(r.od);A.oaLiveFresh=false;
   if(S.oaKey){try{const oa=await fetchOddsApiLive();if(oa.length){A.oaLiveFresh=true;if(A.liveOddsMeta&&A.liveOddsMeta.age!=null&&A.liveOddsMeta.age>150)A.odds=[];A.odds=A.odds.concat(oa)}}catch(e){A.oaLiveNote='gagal: '+e.message}}
   A.cons=consensus(A.odds);liveSnap();liveSidebetMu();A.guard=liveGuard();compute();
   const t=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});setStatus('Update '+t+' · '+(A.odds.length?A.odds.length+' odds live':'tanpa odds live')+(S.oaKey?' · The Odds API: '+esc(A.oaLiveNote||'-'):''));renderAll();
-  if(['FT','AET','PEN'].includes(A.live.status))stopLive()}
+  if(['FT','AET','PEN'].includes(A.live.status))stopLive()}finally{liveBusy=false}}
 function stopLive(){if(liveTimer){clearInterval(liveTimer);liveTimer=null}const s=$('#lvAuto');if(s)s.value='0'}
 function setAuto(sec){stopLive();S.liveInt=sec;LS.set('ab_set',S);if(sec>0&&A&&A.fid)liveTimer=setInterval(liveRefresh,sec*1000);const s=$('#lvAuto');if(s)s.value=String(sec)}
 function liveManual(){const g=id=>num($(id).value);const mn=clamp(g('#lmMin')??0,0,95);
@@ -1056,7 +1061,11 @@ function renderLiveSum(){const L=A.live,m=A.m;const h=R1('1X2','H'),d=R1('1X2','
   const ev=(L.events||[]).filter(e=>e.type==='Goal'||e.type==='Card'||e.type==='subst').map(e=>({...e,_t:((e.time&&e.time.elapsed)||0)+((e.time&&e.time.extra)||0)/100})).sort((x,y)=>y._t-x._t).slice(0,14);
   const rc=recs();
   const ls=liveStatus();
-  $('#tSum').innerHTML='<div class="status '+ls[0]+'"><b>'+ls[0]+'</b><span>'+esc(ls[1])+'</span></div>'+htScenarios()+'<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Live</h2><span class="tag a">'+esc(L.status==='HT'?'Turun minum':(L.elapsed||0)+"'")+(L.red.h||L.red.a?' · merah '+L.red.h+'-'+L.red.a:'')+'</span></div>'+
+  const hl=(()=>{if(!A.fid)return '';const L=A.live,w=[];if(L.fetchErr)w.push('<b>Data live gagal diambil:</b> '+esc(L.fetchErr.replace(/^fx: /,''))+(/limit|quota|request/i.test(L.fetchErr)?' — kemungkinan kuota API habis atau terlalu banyak request per menit.':''));
+    if(L.statsAvail===false)w.push('API-Football <b>tidak menyediakan statistik live</b> untuk laga/liga ini — tembakan, corner, xG akan kosong. Skor, menit, dan kartu tetap jalan.');
+    if(L.sigAt&&L.statsAvail&&Date.now()-L.sigAt>240000&&L.elapsed-(L.sigMin||0)>=4)w.push('Statistik dari API belum berubah sejak menit '+L.sigMin+' — sumber data sedang tertinggal.');
+    return '<div class="note'+(w.length?' err':'')+'" style="margin-top:10px">'+(w.length?w.join('<br>'):'Data live normal.')+' <span class="xs">Update terakhir: <b id="updAgo">–</b>'+(liveTimer?' · otomatis tiap '+S.liveInt+' detik':' · <b>refresh otomatis mati</b>')+'</span></div>'})();
+  $('#tSum').innerHTML=hl+'<div class="status '+ls[0]+'"><b>'+ls[0]+'</b><span>'+esc(ls[1])+'</span></div>'+htScenarios()+'<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Live</h2><span class="tag a">'+esc(L.status==='HT'?'Turun minum':(L.elapsed||0)+"'")+(L.red.h||L.red.a?' · merah '+L.red.h+'-'+L.red.a:'')+'</span></div>'+
   '<p class="xs mut" style="margin:4px 0 0">Peluang hasil akhir dari skor sekarang</p><div class="bar"><div style="width:'+h.W*100+'%;background:var(--pitch2)">'+pct(h.W)+'</div><div style="width:'+d.W*100+'%;background:#7d8a83">'+pct(d.W)+'</div><div style="width:'+a.W*100+'%;background:#2d6f9e">'+pct(a.W)+'</div></div>'+
   '<div class="row sm mut" style="justify-content:space-between"><span>'+esc(A.home)+' '+fmtOdd(h.fair)+'</span><span>Seri '+fmtOdd(d.fair)+'</span><span>'+esc(A.away)+' '+fmtOdd(a.fair)+'</span></div>'+
   '<p class="xs mut" style="margin:10px 0 0">Gol berikutnya</p><div class="bar" style="height:28px"><div style="width:'+nh.W*100+'%;background:var(--pitch2)">'+pct(nh.W)+'</div><div style="width:'+nn.W*100+'%;background:#7d8a83">'+pct(nn.W)+'</div><div style="width:'+na.W*100+'%;background:#2d6f9e">'+pct(na.W)+'</div></div>'+
@@ -1218,7 +1227,7 @@ function win15(){const L=A.live,sn=L.snaps||[];if(sn.length<2)return null;const 
 function cornerRule(r){const L=A.live;if(r.mk!=='COR'||!L||r.line==null)return null;const w=win15();if(!w||w.du<8)return null;const now=L.corNow.h+L.corNow.a;const remMin=Math.max(1,(96-L.u)*0.98);
   const pace10=(w.h.cor+w.a.cor)/w.du*10;if(r.sel==='O'){const need=Math.floor(r.line)+1-now;if(need<=0)return null;const req=need/remMin*10;if(pace10<req)return 'Butuh '+need+' corner dalam ±'+Math.round(remMin)+' menit (≥'+req.toFixed(2)+'/10 menit), pace '+w.du+' menit terakhir hanya '+pace10.toFixed(2)+'/10 menit.'}
   else{const room=Math.floor(r.line)-now;const exp=pace10*remMin/10;if(exp>room+0.5)return 'Pace '+w.du+' menit terakhir ('+pace10.toFixed(2)+'/10 menit) memproyeksikan '+exp.toFixed(1)+' corner lagi, sementara Under hanya memberi ruang '+room+'.'}return null}
-function liveStatus(){const g=A.guard;if(g&&!g.ok)return['WAIT',g.why[0]];const hasOdds=A.odds.length||Object.keys(A.userOdds).length;if(!hasOdds)return['WAIT','Belum ada odds live — isi odds '+(myBookOn()?S.myBook:'bandar Anda')+' di kartu input cepat.'];
+function liveStatus(){const g=A.guard;if(A.live&&A.live.fetchErr)return['WAIT','Data live terbaru gagal diambil — jangan pasang berdasarkan angka lama.'];if(g&&!g.ok)return['WAIT',g.why[0]];const hasOdds=A.odds.length||Object.keys(A.userOdds).length;if(!hasOdds)return['WAIT','Belum ada odds live — isi odds '+(myBookOn()?S.myBook:'bandar Anda')+' di kartu input cepat.'];
   const rc=recsAll();if(rc.length){const r=rc[0];return['BET',r.label+' @ '+fmtOdd(r.odd)+' — EV +'+(r.ev*100).toFixed(1)+'%, peluang '+pct(r.W)+'.']}
   return['AVOID','Tidak ada odds live yang di atas harga wajar (edge ≥ '+Math.max(S.minEdge,S.minEdgeLive)+'%).']}
 function momentumCard(){const L=A.live,w=win15();const sn=L.snaps||[];
@@ -1344,10 +1353,12 @@ document.addEventListener('click',e=>{const b=e.target.closest('.bLog');if(b&&A&
   const d=e.target.closest('.bDel');if(d){const id=+d.closest('[data-id]').dataset.id;putBets(getBets().filter(x=>x.id!==id));renderBets()}});
 $('#btList').addEventListener('change',e=>{const card=e.target.closest('[data-id]');if(!card)return;const bets=getBets();const b=bets.find(x=>x.id===+card.dataset.id);if(!b)return;
   if(e.target.classList.contains('bRes')){b.res=e.target.value||null;settleBet(b)}if(e.target.classList.contains('bClose')){b.close=toDec(e.target.value);b.closeFair=null;calcClv(b)}putBets(bets);renderBets()});
-$('#mLive').onclick=()=>show('live');$('#bLive').onclick=loadLive;$('#lvQ').oninput=renderLive;$('#lvList').onclick=e=>{const b=e.target.closest('.fx');if(b)liveAnalyze(+b.dataset.id).then(()=>{if(S.liveInt>0)setAuto(S.liveInt)})};$('#bLm').onclick=liveManual;$('#tabs').onclick=e=>{const b=e.target.closest('button');if(b&&A)setTab(b.dataset.t)};
+$('#mLive').onclick=()=>show('live');$('#bLive').onclick=loadLive;$('#lvQ').oninput=renderLive;$('#lvList').onclick=e=>{const b=e.target.closest('.fx');if(b)liveAnalyze(+b.dataset.id).then(()=>setAuto(S.liveInt>0?S.liveInt:120))};$('#bLm').onclick=liveManual;$('#tabs').onclick=e=>{const b=e.target.closest('button');if(b&&A)setTab(b.dataset.t)};
 $('#btLg').innerHTML=BT_LEAGUES.map(([id,n])=>'<option value="'+id+'">'+esc(n)+'</option>').join('');{const d=new Date();$('#btSs').value=d.getMonth()>=6?d.getFullYear():d.getFullYear()-1}
 $('#bBt').onclick=runBacktest;$('#btSaved').onclick=e=>{const b=e.target.closest('.bCalDel');if(b){try{localStorage.removeItem(calKey(+b.dataset.id))}catch(x){}renderBtSaved()}};
 document.addEventListener('click',e=>{if(e.target.closest('.bOddsRef'))refreshOdds()});
+setInterval(()=>{const el=document.getElementById('updAgo');if(el&&A&&A.live&&A.live.upd){const s2=Math.round((Date.now()-A.live.upd)/1000);el.textContent=s2<60?s2+' detik lalu':Math.floor(s2/60)+' menit lalu'}},1000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&A&&A.live&&A.fid&&!$('#vAna').classList.contains('hide')&&(!A.live.upd||Date.now()-A.live.upd>20000))liveRefresh()});
 $('#bAi').onclick=runAI;$('#bAiStop').onclick=()=>aiCtl&&aiCtl.abort();
 $('#fDate').value=today();loadSet();
 if(!S.afKey){$('#setPanel').classList.remove('hide')}
