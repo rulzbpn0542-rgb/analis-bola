@@ -1,5 +1,9 @@
 <!DOCTYPE html>
 <!--
+CHANGELOG — v6.2
+1. Kartu rekomendasi AH live: tampilkan padanan handicap skor penuh ala 1xBet (mis. Atletico -0.5 dari 1-3 = Atletico -2.5).
+2. The Odds API 401: pesan jelas (kuota habis/key salah), jeda otomatis 1 jam agar tidak membuang request; direset saat Simpan pengaturan.
+
 CHANGELOG — PRA-LAGA v6.1 (bias Under pra-laga)
 1. blend(): faktor cedera/dampak pemain/istirahat hanya dikenakan ke model statistik (sebelumnya juga memotong λ pasar → hitung ganda), dan dibuat seimbang: cedera bek/kiper/gelandang inti menaikkan λ lawan, tim kelelahan juga lebih mudah kebobolan.
 2. preTotOk(): Over/Under pra-laga yang berlawanan dengan total pasar >0,25 gol butuh edge minEdge+4% dan odds tajam tidak negatif.
@@ -399,7 +403,8 @@ async function oaGet(path,params={},ttl=15){
   const u=new URL('https://api.the-odds-api.com/v4/'+path);u.searchParams.set('apiKey',S.oaKey);Object.entries(params).forEach(([k,v])=>u.searchParams.set(k,v));
   const key='oa:'+path+JSON.stringify(params);const mc=mem.get(key);if(mc&&Date.now()-mc.t<ttl*60000)return mc.v;
   const c=LS.get(key);if(c&&Date.now()-c.t<ttl*60000){mem.set(key,{t:c.t,v:c.v});return c.v}
-  const r=await fetchT(u);if(!r.ok)throw new Error('The Odds API HTTP '+r.status);
+  if(LS.get('ab_oa401',0)&&Date.now()-LS.get('ab_oa401',0)<3600000)throw new Error('The Odds API ditolak (kuota habis / key salah) — dicoba lagi otomatis tiap 1 jam');
+  const r=await fetchT(u);if(r.status===401){LS.set('ab_oa401',Date.now());throw new Error('The Odds API HTTP 401: kuota bulanan habis atau API key salah. Odds 1xBet/Pinnacle tidak tersedia — cek di the-odds-api.com')}if(!r.ok)throw new Error('The Odds API HTTP '+r.status);LS.set('ab_oa401',0);
   const rem=r.headers.get('x-requests-remaining');if(rem)LS.set('ab_oarem',rem);
   const j=await r.json();mem.set(key,{t:Date.now(),v:j});cacheSet(key,j);return j;}
 async function pool(tasks,n=3){const out={};const q=Object.entries(tasks);let i=0;
@@ -789,8 +794,10 @@ function recsAll(){const minE=(A.live?Math.max(S.minEdge,S.minEdgeLive):S.minEdg
   c.forEach(r=>{let s=0;if(r.evS!=null){if(r.evS>0)s+=2;else if(r.evS<-0.04)s-=2}if(r.ev>0.08)s+=1;if(r.ev>0.25)s-=1;s+=A.q>=3?1:A.q<=1?-1:0;if(r.mp!=null&&r.W-r.mp>0.12)s-=1;r.conf=s>=3?'Tinggi':s>=1?'Sedang':'Rendah';r.cs=s;r.rate=rateRow(r);r.cat=catOf(r)});
   c.sort((a,b)=>(b.rate-a.rate)||(b.ev*Math.sqrt(b.W)-a.ev*Math.sqrt(a.W)));
   const seen=new Set();return c.filter(r=>{const g=r.mk+'|'+(r.mk==='CS'?'':r.sel);if(seen.has(g))return false;seen.add(g);return true})}
+function ahFull(r){if(r.mk!=='AHL'||!A.live||!A.live.score||r.line==null)return '';const sc=A.live.score;const d=r.sel==='H'?sc.h-sc.a:sc.a-sc.h;const L2=r.line-d;
+  return 'Di 1xBet (handicap skor penuh): '+(r.sel==='H'?A.home:A.away)+' '+fmtLine(L2)+' — sama dengan '+fmtLine(r.line)+' dari skor '+sc.h+'-'+sc.a+'. Cocokkan harganya di baris itu.'}
 function recCard(r,hero){const st=stake(r);const rs=reasonsFor(r);
-  return '<div class="rec'+(hero?' hero':'')+'"><div class="top"><div><div class="xs mut">'+esc(GROUPS[r.mk]||r.mk)+'</div><div class="nm">'+esc(r.label)+'</div><div class="sm">'+stars(r.rate||rateRow(r))+' <span class="xs mut">keyakinan '+esc((r.conf||'').toLowerCase())+'</span></div></div><div style="text-align:right"><div class="od">'+fmtOdd(r.odd)+'</div><div class="ev p">EV +'+(r.ev*100).toFixed(1)+'%</div></div></div>'+
+  return '<div class="rec'+(hero?' hero':'')+'"><div class="top"><div><div class="xs mut">'+esc(GROUPS[r.mk]||r.mk)+'</div><div class="nm">'+esc(r.label)+'</div>'+(ahFull(r)?'<div class="xs" style="color:var(--warn)">'+esc(ahFull(r))+'</div>':'')+'<div class="sm">'+stars(r.rate||rateRow(r))+' <span class="xs mut">keyakinan '+esc((r.conf||'').toLowerCase())+'</span></div></div><div style="text-align:right"><div class="od">'+fmtOdd(r.odd)+'</div><div class="ev p">EV +'+(r.ev*100).toFixed(1)+'%</div></div></div>'+
   '<div class="tags"><span class="tag">Peluang '+pct(r.W,1)+'</span><span class="tag">Fair '+fmtOdd(r.fair)+'</span><span class="tag a">Stake '+rp(st)+'</span>'+(r.oddSrc?'<span class="tag">'+esc(r.oddSrc)+'</span>':'')+'</div>'+
   (A.live?'<div class="tags">'+ageTag(oddAgeOf(r))+(indepP(r)!=null?'<span class="tag">Model independen '+pct(indepP(r),1)+'</span>':'')+(r.mp!=null?'<span class="tag">Implied pasar '+pct(r.mp,1)+'</span>':'')+'</div><p class="sm" style="margin:6px 0 0"><b>Alasan:</b> '+esc(liveReason(r))+'</p>':'')+
   '<div class="row" style="margin-top:8px"><button class="bLog" data-k="'+esc(r.k)+'" style="min-height:36px;font-size:13px">Catat bet</button></div><details class="why"'+(hero?' open':'')+'><summary>Kenapa?</summary><ul>'+rs.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></details></div>'}
@@ -1646,7 +1653,7 @@ function show(v){if(v!=='ana')stopLive();Object.entries(VIEWS).forEach(([k,id])=
 let lastView='api';
 function loadSet(){$('#sAf').value=S.afKey;$('#sOa').value=S.oaKey;$('#sFmt').value=S.fmt;$('#sBank').value=S.bank;$('#sKelly').value=String(S.kelly);$('#sMax').value=S.maxStake;$('#sEdge').value=S.minEdge;$('#sEdgeL').value=S.minEdgeLive;$('#sMinP').value=S.minProb;$('#sMinO').value=S.minOdds;$('#sMaxO').value=S.maxOdds;$('#sReg').value=S.regions;$('#sExtra').value=S.extra;$('#sBook').value=S.myBook||'';$('#sTz').value=S.tz||'Asia/Jakarta';$('#sG12').value=S.onex2===false?'0':'1';showQuota()}
 $('#bSet').onclick=()=>$('#setPanel').classList.toggle('hide');
-$('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.trim();S.fmt=$('#sFmt').value;S.bank=num($('#sBank').value)||DEF.bank;S.kelly=+$('#sKelly').value;S.maxStake=num($('#sMax').value)??DEF.maxStake;S.minEdge=num($('#sEdge').value)??DEF.minEdge;S.minEdgeLive=num($('#sEdgeL').value)??DEF.minEdgeLive;S.minProb=num($('#sMinP').value)??DEF.minProb;S.minOdds=num($('#sMinO').value)||DEF.minOdds;S.maxOdds=num($('#sMaxO').value)||DEF.maxOdds;S.regions=$('#sReg').value;S.extra=$('#sExtra').value;S.myBook=$('#sBook').value;S.tz=$('#sTz').value;S.onex2=$('#sG12').value==='1';
+$('#bSave').onclick=()=>{S.afKey=$('#sAf').value.trim();S.oaKey=$('#sOa').value.trim();LS.set('ab_oa401',0);S.fmt=$('#sFmt').value;S.bank=num($('#sBank').value)||DEF.bank;S.kelly=+$('#sKelly').value;S.maxStake=num($('#sMax').value)??DEF.maxStake;S.minEdge=num($('#sEdge').value)??DEF.minEdge;S.minEdgeLive=num($('#sEdgeL').value)??DEF.minEdgeLive;S.minProb=num($('#sMinP').value)??DEF.minProb;S.minOdds=num($('#sMinO').value)||DEF.minOdds;S.maxOdds=num($('#sMaxO').value)||DEF.maxOdds;S.regions=$('#sReg').value;S.extra=$('#sExtra').value;S.myBook=$('#sBook').value;S.tz=$('#sTz').value;S.onex2=$('#sG12').value==='1';
   LS.set('ab_set',S);canFetch=null;$('#setPanel').classList.add('hide');if(A&&A.m){compute();renderAll()}};
 document.querySelectorAll('#setPanel input,#setPanel select').forEach(el=>el.addEventListener('change',()=>{const keep=$('#setPanel').classList.contains('hide');$('#bSave').click();if(!keep)$('#setPanel').classList.remove('hide');$('#saveMsg').textContent='Tersimpan otomatis.'}));
 $('#bClear').onclick=()=>{pruneCache();mem.clear();$('#quota').textContent='Cache dihapus.'};
