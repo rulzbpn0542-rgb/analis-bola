@@ -1,4 +1,36 @@
 <!DOCTYPE html>
+<!--
+CHANGELOG — LIVE v3 (perbaikan logika live; pra-laga, key localStorage, API key, bet tracker tidak diubah)
+1. getLivePrior() + priorFrom()  [baru, menggantikan livePre()]: prior live = hasil blend() pra-laga penuh (stat+form+xG deepStats+Elo+cedera/pim/rest+kalibrasi),
+   disimpan di ab_pre_ dengan v:2. Cache lama (prior lemah) otomatis ditimpa. Prior tidak lengkap → DATA PRIOR TIDAK LENGKAP + rekomendasi dikunci (WAIT).
+2. liveLam() + dynW(): lambda utama dari model independen (liveCore). Pasar (fitLive) hanya pemeriksa: bobot 0 jika odds >90 dtk/skor beda,
+   ≤0,25 jika sisa <15 menit, selain itu ≤0,35. UI menampilkan Model independen vs Implied pasar.
+3. liveCore() [baru, fungsi murni]: Bayesian Gamma-Poisson (bobot xG live = e/(e+κ), κ 0,4 resmi / 0,6 estimasi → ±30% di menit 20, ±65% di menit 70),
+   pengali game state kaku dihapus; kartu merah sadar posisi (unggul/imbang/tertinggal) & menit (efek menyusut saat data pasca-kartu bertambah);
+   pergantian pemain dari lineup+events (±5–15%).
+4. xgLive() [menggantikan obsXG]: xG resmi → estimasi (dalam kotak & on target berbobot terbesar, + penalti dari events), label Resmi/Estimasi + confidence per menit.
+5. momentumLive() [menggantikan liveSnap()+win15()]: EWMA 15' + 5' (lonjakan), skor 3xG+1,5SOT+0,5shots+0,3corner, pengaruh ke λ maks ±12%.
+6. liveSidebetMu(): prior corner dari deepStats 8 laga (tanpa 5,3/4,3 generik), pace aktual naik bertahap, pace 10' bobot 40%, game state & kartu merah;
+   cornerRule()/cornerAvoid(): pace 10' di bawah kebutuhan → AVOID Over.
+7. remMinutes(), uFromStatus(): skala 45+2+45+6 dengan perkiraan added time; liveGuard(): FREEZE 3 menit setelah gol/kartu merah/penalti (event-driven),
+   odds >90 dtk dibuang, umur >120 dtk → WAIT; polling default 30 dtk + tombol refresh manual.
+8. liveBacktest() + fitPlatt() + applyLiveCal() [baru]: backtest menit 30/HT/60, Brier, log loss, hit rate; Platt otomatis bila over/underconfident (ab_livecal_).
+9. UI: Live timeline, chart peluang 1X2, umur odds per rekomendasi, alasan 1 kalimat berbasis data, status FREEZE dengan hitung mundur.
+10. liveSelfTest(): 5 skenario uji (tab Backtest → Uji 5 skenario live).
+
+CHANGELOG — LIVE v4
+1. [baru] proxyDangerousAttacks(), proxyBigChances(), proxyFieldTilt(): dipakai di xgLive() (komponen big chances) dan momentumLive()
+   (skor = 3xG + 1,5SOT + 0,5shots + 0,3corner + 0,8BC + 0,5DA). UI berlabel "(Proxy)" di Statistik live & Momentum.
+2. [baru] computeAddedTimeByLeague() + addedFromFixtures() + addedSummary() + applyAdded(): added time per liga dari 50 laga FT terakhir
+   (event terakhir di 45+x / 90+x), disimpan di ab_added_<leagueId> (+sampel, tanggal). Sampel < 10 → +2/+6 berlabel "Added Time Umum (sampel kurang)".
+   [diubah] remMinutes()/remText(): sisa menit sebagai rentang (persentil 20–80 added time). ADD1/ADD2/HT_U/TOT kini per liga → liveShare(), sisa gol, sisa corner.
+3. [diubah] liveBacktest(): Lapis A (Brier & log loss pra-laga vs menit 30/HT/60 + grafik + deteksi overreact) dan Lapis B (ROI simulasi, hit rate, CLV simulasi)
+   dengan odds simulasi dari "pasar naif" (rata-rata liga) + margin 5% − slippage 2%. Odds dari fair model sendiri tidak dipakai karena EV-nya selalu −6,7%.
+4. [baru] getPollInterval() + scheduleNext(): polling adaptif 60/30/20 dtk, 15 dtk saat freeze, HT 90→60 dtk, odds basi → odds dicek tiap 3 siklus,
+   toggle Hemat Kuota (×2), info interval/request hari ini/estimasi sisa. setAuto()/stopLive() diganti, liveTimer dihapus.
+5. [diubah] liveSidebetMu()/liveCornerCard(): prior corner = deepStats tim (for+against lawan)/2 × 1,05/0,95, disusutkan 1/3 ke rata-rata corner liga
+   (dari histori yang sama); kartu menampilkan prior tim, prior liga, pace aktual, pace 10 menit terakhir.
+-->
 <html lang="id">
 <head>
 <meta charset="utf-8">
@@ -25,9 +57,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-u
 .st{font:700 12px Inter;padding:2px 6px;border-radius:6px;background:var(--chip);color:var(--mut)}
 .badge-v{display:inline-block;font:700 11px Inter;padding:2px 7px;border-radius:6px;background:var(--good);color:#04150d;margin-left:6px;vertical-align:2px}
 .status{display:flex;align-items:center;gap:10px;border-radius:14px;padding:12px 14px;margin:10px 0;font-size:14px}
-.status b{font:700 26px "Barlow Condensed",Inter;letter-spacing:.5px}
+.status b{font:700 26px "Barlow Condensed",Inter;letter-spacing:.5px;flex:none;white-space:nowrap}.status span{min-width:0;flex:1}
 .status.BET{background:color-mix(in srgb,var(--good) 22%,var(--card));border:1px solid var(--good)}
 .status.WAIT{background:color-mix(in srgb,var(--warn) 18%,var(--card));border:1px solid var(--warn)}
+.status.FREEZE{background:color-mix(in srgb,#5aa7e0 18%,var(--card));border:1px solid #5aa7e0}
 .status.AVOID{background:color-mix(in srgb,var(--bad) 16%,var(--card));border:1px solid var(--bad)}
 .mom{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:6px 0}.mom div{transition:width .6s}
 .bar div{transition:width .6s}
@@ -166,6 +199,9 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
     <div class="grid2"><div><label for="btLg">Liga</label><select id="btLg"></select></div><div><label for="btSs">Musim (tahun mulai)</label><input id="btSs" type="number" inputmode="numeric"></div></div>
     <div class="row" style="margin-top:10px"><button class="pri" id="bBt">Jalankan backtest</button><span class="xs mut">2–3 request, lalu dihitung di browser</span></div>
   </div>
+  <div class="card"><h2>Backtest live & uji skenario</h2><p class="sm mut" style="margin-top:-4px">Uji model live di menit 30, HT, dan 60 pada ±100 laga terakhir liga di atas (±6 request), lalu kalibrasi Platt otomatis bila perlu.</p>
+    <div class="row"><button class="pri" id="bBtLive">Jalankan backtest live</button><button id="bSelf">Uji 5 skenario live</button></div></div>
+  <div id="btLiveOut"></div><div id="stOut"></div>
   <div id="btOut"></div><div id="btSaved"></div>
 </section>
 
@@ -286,11 +322,11 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
-const DEF={afKey:'',oaKey:'',fmt:'dec',bank:1000000,kelly:0.25,maxStake:3,minEdge:3,minProb:12,minOdds:1.3,maxOdds:10,regions:'eu',extra:'0',myBook:'',tz:'Asia/Jakarta',onex2:true,wMkt:0.4,wLive:0.75,minEdgeLive:6,liveInt:60,rho:-0.08,f1:0.45};
+const DEF={afKey:'',oaKey:'',fmt:'dec',bank:1000000,kelly:0.25,maxStake:3,minEdge:3,minProb:12,minOdds:1.3,maxOdds:10,regions:'eu',extra:'0',myBook:'',tz:'Asia/Jakarta',onex2:true,wMkt:0.4,wLive:0.35,minEdgeLive:6,liveInt:30,autoLive:true,saver:false,rho:-0.08,f1:0.45};
 /* ===== ISI SEKALI DI SINI (opsional) — lihat catatan di chat soal keamanan key ===== */
 const CONFIG={afKey:'',oaKey:'',bank:1000000,fmt:'dec'};
 let S=Object.assign({},DEF,{bank:CONFIG.bank,fmt:CONFIG.fmt},LS.get('ab_set',{}));
-if((S.v||0)<2){S.wLive=0.75;S.minEdgeLive=6;S.v=2;LS.set('ab_set',S)}
+if((S.v||0)<2){S.minEdgeLive=6;S.v=2}if((S.v||0)<3){S.wLive=0.35;S.liveInt=30;S.v=3}if((S.v||0)<4){S.autoLive=true;S.v=4;LS.set('ab_set',S)}
 if(!S.afKey&&CONFIG.afKey)S.afKey=CONFIG.afKey;if(!S.oaKey&&CONFIG.oaKey)S.oaKey=CONFIG.oaKey;
 const pct=(x,d=0)=>isFinite(x)?(x*100).toFixed(d)+'%':'–';
 const TZL={'Asia/Jakarta':'WIB','Asia/Makassar':'WITA','Asia/Jayapura':'WIT'};
@@ -413,7 +449,7 @@ function makeSel(mk,sel,line){const L=line==null||line===''?null:+line;const hn=
   case 'CARD':{if(!A.card||L==null)return null;calc=()=>{const off=A.live?A.live.cardNow:0;const d=nb(Math.max(A.card,0.01),1.35);let W=0,Lo=0;d.forEach((p,k)=>{const r=sel==='O'?settle(k+off,-L):settle(-(k+off),L);W+=p*r[0];Lo+=p*r[1]});return[W,Lo]};label='Kartu '+OU(sel)+L;break}
   case 'AHL':if(L==null)return null;ev=c=>sel==='H'?settle(c.xr-c.yr,L):settle(c.yr-c.xr,L);label=side(sel)+' '+fmtLine(L)+' (live)';break;
   case 'NG':calc=m=>{const t=m.Lh+m.La,p0=Math.exp(-t);const w=sel==='N'?p0:t>0?(1-p0)*(sel==='H'?m.Lh:m.La)/t:0;return[w,1-w]};label=sel==='N'?'Tidak ada gol lagi':'Gol berikutnya: '+side(sel);break;
-  case 'GN':{if(L==null)return null;calc=m=>{const sh=liveShare(m.u,Math.min(96,m.u+L))/Math.max(1e-6,liveShare(m.u,96));const p=1-Math.exp(-(m.Lh+m.La)*sh);const w=sel==='Y'?p:1-p;return[w,1-w]};label='Gol dalam '+L+' menit ke depan: '+(sel==='Y'?'Ya':'Tidak');break}
+  case 'GN':{if(L==null)return null;calc=m=>{const sh=liveShare(m.u,Math.min(TOT,m.u+L))/Math.max(1e-6,liveShare(m.u,TOT));const p=1-Math.exp(-(m.Lh+m.La)*sh);const w=sel==='Y'?p:1-p;return[w,1-w]};label='Gol dalam '+L+' menit ke depan: '+(sel==='Y'?'Ya':'Tidak');break}
   default:return null}
   return{k:key(mk,sel,L),mk,sel,line:L,label,ev,calc};}
 function fairLine(m,mk){let best=null;
@@ -492,8 +528,8 @@ async function fetchOddsApiLive(){if(!S.oaKey)return[];
   if(!evs||!evs.some(e=>(e.bookmakers||[]).length))evs=await oaGet('sports/'+sk+'/odds',{regions:'eu',markets:'h2h,totals',oddsFormat:'decimal'},0.3);
   let best=null;(evs||[]).forEach(e=>{const sc=sim(e.home_team,A.home)+sim(e.away_team,A.away);if(!best||sc>best.sc)best={sc,e}});
   if(!best||best.sc<1.1){A.oaLiveNote='laga tidak ditemukan di The Odds API';return[]}
-  const now=Date.now();const bks=(best.e.bookmakers||[]).filter(b=>{const t=Date.parse(b.last_update);return isFinite(t)&&now-t<180000});
-  A.oaLiveNote=bks.length+' bandar segar (≤3 menit)'+((best.e.bookmakers||[]).length>bks.length?', '+((best.e.bookmakers||[]).length-bks.length)+' basi dibuang':'');
+  const now=Date.now();const bks=(best.e.bookmakers||[]).filter(b=>{const t=Date.parse(b.last_update);return isFinite(t)&&now-t<90000});
+  A.oaLiveNote=bks.length+' bandar segar (≤90 dtk)'+((best.e.bookmakers||[]).length>bks.length?', '+((best.e.bookmakers||[]).length-bks.length)+' basi dibuang':'');
   A.oaLiveAge=bks.length?Math.min(...bks.map(b=>(now-Date.parse(b.last_update))/1000)):null;
   return normOA({...best.e,bookmakers:bks}).filter(o=>o.mk==='1X2'||o.mk==='OU')}
 function normOA(ev){const out=[];const H=ev.home_team,Aw=ev.away_team;const side=n=>n===H?'H':n===Aw?'A':n==='Draw'?'D':null;
@@ -503,7 +539,7 @@ function normOA(ev){const out=[];const H=ev.home_team,Aw=ev.away_team;const side
     else if(k==='totals'||k==='alternate_totals'||k==='totals_h1'){mk=k==='totals_h1'?'OU1H':'OU';sel=o.name==='Over'?'O':o.name==='Under'?'U':null;line=o.point}
     else if(k==='btts'){mk='BTTS';sel=o.name==='Yes'?'Y':o.name==='No'?'N':null}
     else if(k==='draw_no_bet'){mk='DNB';sel=side(o.name)}
-    if(mk&&sel&&o.price>1)out.push({k:key(mk,sel,line),mk,sel,line,book:b.title+' ·OA',odd:o.price,src:'OA'})})));return out;}
+    if(mk&&sel&&o.price>1)out.push({k:key(mk,sel,line),mk,sel,line,book:b.title+' ·OA',odd:o.price,src:'OA',ts:isFinite(Date.parse(b.last_update))?Date.parse(b.last_update):null})})));return out;}
 
 /* ---------- bandar pilihan ---------- */
 const myBookOn=()=>!!(S.myBook&&S.myBook.trim());
@@ -512,7 +548,7 @@ function oddsIndex(list){const idx={};list.forEach(o=>{const i=idx[o.k]=idx[o.k]
   Object.values(idx).forEach(i=>{i.avg=i.sum/i.n;i.price=myBookOn()?i.my:i.best;i.pbook=myBookOn()?i.myBook:i.book});return idx}
 /* ---------- state ---------- */
 let A=null;
-function newA(o){return Object.assign({home:'',away:'',src:{},adj:{h:0,a:0},inj:{h:[],a:[]},odds:[],userOdds:{},notes:[],errors:[],cor:null,card:null,data:{},tab:'sum'},o)}
+function newA(o){return Object.assign({home:'',away:'',src:{},adj:{h:0,a:0},inj:{h:[],a:[]},odds:[],userOdds:{},userOddsAt:{},notes:[],errors:[],cor:null,card:null,data:{},tab:'sum'},o)}
 
 /* ---------- consensus / market reading ---------- */
 const SIZE={'AHL':2,'NG':3,'1X2':3,'HT1X2':3,'SH1X2':3,'HSH':3,'FTS':3,'COR1X2':3,'DNB':2,'AH':2,'OU':2,'TTH':2,'TTA':2,'BTTS':2,'BTTS1H':2,'OU1H':2,'OU2H':2,'OE':2,'OE1H':2,'COR':2,'CORH':2,'CORA':2,'CARD':2,'CSH':2,'CSA':2};
@@ -542,13 +578,13 @@ function blend(){const s=A.src;const W={stat:1,form:0.7,xg:1.2,elo:0.8,manual:1}
   A.injMult={h:ih,a:ia};
   return{lh:Math.max(0.05,out.lh*ih*(1+A.adj.h/100)),la:Math.max(0.05,out.la*ia*(1+A.adj.a/100)),base};}
 function compute(){let m,cat;
-  if(A.live){A.cons=consensus(A.odds);const lam=liveLam();A.lam=lam;m=buildLive(lam);A.m=m;cat=catalogLive(m)}
+  if(A.live){A.cons=consensus(A.odds);const lam=liveLam();A.lam=lam;m=buildLive(lam);A.m=m;A.mInd=buildLive(lam.base);cat=catalogLive(m)}
   else{const lam=blend();A.lam=lam;m=buildModel(lam.lh,lam.la,A.cal?A.cal.rho:S.rho,A.f1||S.f1);A.m=m;cat=catalog(m)}A.odds.forEach(o=>{if(!cat.has(o.k)){const s=makeSel(o.mk,o.sel,o.line);if(s)cat.set(s.k,s)}});
   Object.keys(A.userOdds).forEach(k=>{if(!cat.has(k)){const [mk,sel,l]=k.split('|');const s=makeSel(mk,sel,l===''?null:+l);if(s)cat.set(s.k,s)}});
   const idx=oddsIndex(A.odds);A.oidx=idx;
   A.cons=consensus(A.odds);
   A.rows=[...cat.values()].map(s=>{const [W,L]=evalSel(s,m);return{...s,W,L,fair:W>0?1+L/W:Infinity}});
-  A.rowMap=Object.fromEntries(A.rows.map(r=>[r.k,r]));
+  A.rowMap=Object.fromEntries(A.rows.map(r=>[r.k,r]));if(A.live)applyLiveCal();
   A.rows.forEach(r=>scoreRow(r));
   A.q=['stat','form','xg','elo','market'].filter(k=>A.src[k]).length+(A.data.lu&&A.data.lu.length?1:0)+(A.src.manual?1:0);}
 function scoreRow(r){const u=A.userOdds[r.k],i=A.oidx[r.k];r.odd=u||(i&&i.price?i.price:null);r.oddSrc=u?'Odds Anda':(i&&i.price?i.pbook:'');
@@ -558,13 +594,6 @@ function scoreRow(r){const u=A.userOdds[r.k],i=A.oidx[r.k];r.odd=u||(i&&i.price?
   r.evS=r.odd&&r.mp!=null&&c&&(c.n>=3||isSharp(c.src))?r.mp*r.odd-1:null;}
 /* ---------- pengaman rekomendasi live ---------- */
 const LIVE_SAFE=['1X2','DC','DNB','OU','AHL','NG','BTTS','TTH','TTA','GN','COR','CARD'];
-function liveGuard(){const L=A.live,g={ok:true,why:[]};if(!L)return g;
-  if(L.u>=93){g.ok=false;g.why.push('Menit akhir — odds terlalu cepat berubah.')}
-  if(L.lastEv!=null&&L.elapsed!=null&&L.elapsed-L.lastEv>=0&&L.elapsed-L.lastEv<3&&L.status!=='HT'){g.ok=false;g.why.push('Ada gol/kartu merah '+(L.elapsed-L.lastEv)+' menit lalu — odds bandar belum stabil, tunggu 3 menit.')}
-  const o=A.oaLiveFresh?null:A.liveOddsMeta;if(o){if(o.age!=null&&o.age>150){g.ok=false;g.why.push('Odds live terakhir diperbarui '+Math.round(o.age/60)+' menit lalu (basi).')}
-    if(o.el!=null&&L.elapsed!=null&&L.elapsed-o.el>=3){g.ok=false;g.why.push('Odds live tertinggal '+(L.elapsed-o.el)+' menit dari jalannya laga.')}
-    if(o.scoreMismatch){g.ok=false;g.why.push('Skor di data odds berbeda dengan skor laga — odds belum menyesuaikan gol terakhir.')}}
-  return g}
 function liveOk(r){if(!A.live)return true;if(!A.guard||!A.guard.ok)return false;if(cornerRule(r))return false;if(r.oddSrc==='Odds Anda')return r.ev<=0.2;
   if(!LIVE_SAFE.includes(r.mk))return false;if(r.ev>0.15)return false;if(r.mp!=null&&Math.abs(r.W-r.mp)>0.12)return false;return true}
 function liveHidden(){if(!A.live||!A.guard||!A.guard.ok)return 0;const minE=Math.max(S.minEdge,S.minEdgeLive)/100;return A.rows.filter(r=>r.odd&&r.ev!=null&&r.ev>=minE&&r.oddSrc!=='Odds Anda'&&!liveOk(r)).length}
@@ -599,9 +628,9 @@ function renderFixtures(){const q=normName($('#fQ').value),lid=+$('#fLeague').va
 function envMsg(){return '<div class="note"><b>Data otomatis tidak bisa diambil di halaman ini.</b> Halaman yang dibuka di dalam Claude memblokir koneksi ke server luar. Simpan file index.html ini dan host di Netlify Drop atau GitHub Pages (gratis) untuk mode otomatis. Di sini Anda tetap bisa memakai <b>Input manual</b> + <b>Analisis AI</b>.</div>'}
 
 /* ---------- analyze fixture ---------- */
-async function analyzeFixture(id){const f=FX.find(x=>x.fixture.id===id);if(!f)return;const lg=f.league,H=f.teams.home,W=f.teams.away;
+async function analyzeFixture(id,opt={}){const f=opt.f||FX.find(x=>x.fixture.id===id);if(!f)return;const silent=!!opt.silent;const lg=f.league,H=f.teams.home,W=f.teams.away;
   A=newA({home:H.name,away:W.name,hid:H.id,aid:W.id,fid:id,leagueId:lg.id,leagueName:lg.name,country:lg.country,season:lg.season,date:f.fixture.date,venue:f.fixture.venue&&f.fixture.venue.name,round:lg.round,logo:{h:H.logo,a:W.logo}});
-  show('ana');setStatus('<span class="spin"></span> mengambil data dari API-Football…');renderScore();
+  if(!silent){show('ana');renderScore()}setStatus('<span class="spin"></span> mengambil data dari API-Football…');
   const r=await pool({hs:()=>afGet('teams/statistics',{league:lg.id,season:lg.season,team:H.id},180),as:()=>afGet('teams/statistics',{league:lg.id,season:lg.season,team:W.id},180),
     st:()=>afGet('standings',{league:lg.id,season:lg.season},360),hl:()=>afGet('fixtures',{team:H.id,last:10},180),al:()=>afGet('fixtures',{team:W.id,last:10},180),
     h2h:()=>afGet('fixtures/headtohead',{h2h:H.id+'-'+W.id,last:10},720),inj:()=>afGet('injuries',{fixture:id},60),lu:()=>afGet('fixtures/lineups',{fixture:id},10),
@@ -624,7 +653,7 @@ async function analyzeFixture(id){const f=FX.find(x=>x.fixture.id===id);if(!f)re
   A.odds=normAF(r.od);A.oddsAt=(r.od&&r.od.response&&r.od.response[0]&&r.od.response[0].update)||null;A.oddsFetched=Date.now();
   setStatus('<span class="spin"></span> odds tambahan…');
   if(S.oaKey){try{A.odds=A.odds.concat(await fetchOddsApi())}catch(e){A.errors.push('The Odds API: '+e.message)}}
-  marketSource();compute();try{await deepStats(true)}catch(e){A.errors.push('Statistik lanjutan: '+e.message)}saveSnap();LS.set('ab_pre_'+id,{lh:A.m.lh,la:A.m.la,cor:A.cor,card:A.card,src:'analisis pra-laga'});setStatus(statusLine());renderAll();}
+  marketSource();compute();try{await deepStats(true)}catch(e){A.errors.push('Statistik lanjutan: '+e.message)}saveSnap();LS.set('ab_pre_'+id,priorFrom(A));if(silent)return;setStatus(statusLine());renderAll();}
 function statLam(hs,as,lg){if(!hs||!as)return null;try{const hp=hs.fixtures.played.home||0,ap=as.fixtures.played.away||0;
   const hgf=num(hs.goals.for.average.home),hga=num(hs.goals.against.average.home),agf=num(as.goals.for.average.away),aga=num(as.goals.against.average.away);
   if([hgf,hga,agf,aga].some(v=>v==null))return null;const k=4,sh=(raw,n)=>(raw*n+k)/(n+k);
@@ -716,7 +745,7 @@ function reasonsFor(r){const out=[],m=A.m;
   if(['COR','CORH','CORA','COR1X2'].includes(r.mk)&&A.cor)out.push('Perkiraan corner'+(A.live?' sisa laga':'')+': '+A.home+' '+A.cor.h.toFixed(1)+', '+A.away+' '+A.cor.a.toFixed(1)+'.');
   if(r.mk==='CARD'&&A.card)out.push('Perkiraan kartu'+(A.live?' sisa laga':'')+': '+A.card.toFixed(1)+(A.ref&&A.ref.factor?' (sudah termasuk faktor wasit '+A.ref.name+' ×'+A.ref.factor.toFixed(2)+')':'')+'.');
   if(t&&!A.live)teamNote(t).slice(0,2).forEach(x=>out.push(x));
-  if(A.live&&t){const L=A.live;if(L.mom&&L.mom.since&&((t==='H')?L.mom.h>L.mom.a+2:L.mom.a>L.mom.h+2))out.push((t==='H'?A.home:A.away)+' sedang menekan dalam '+L.mom.since+' menit terakhir.');if((t==='H'?L.red.a:L.red.h)>0)out.push('Lawan bermain dengan 10 orang.')}
+  if(A.live&&t){const L=A.live;const w=L.mom2&&L.mom2.w15;if(w&&w.du>=8&&((t==='H')?w.share>0.62:w.share<0.38))out.push((t==='H'?A.home:A.away)+' sedang menekan dalam '+w.du+' menit terakhir (xG '+(t==='H'?w.raw.h.xg:w.raw.a.xg).toFixed(2)+').');if((t==='H'?L.red.a:L.red.h)>0)out.push('Lawan bermain dengan 10 orang.')}
   {out.push('Risiko: kalah '+pct(r.L)+' dari waktu; peluang kalah 3× beruntun '+pct(Math.pow(r.L,3))+'. EV positif baru terasa setelah puluhan bet — satu kekalahan bukan berarti analisanya salah.')}
   if(r.mp!=null&&r.W-r.mp>0.12)out.push('Selisih model vs pasar besar ('+((r.W-r.mp)*100).toFixed(0)+' poin): cek berita/lineup dulu — sering pasar tahu sesuatu.');
   return out}
@@ -729,6 +758,7 @@ function recsAll(){const minE=(A.live?Math.max(S.minEdge,S.minEdgeLive):S.minEdg
 function recCard(r,hero){const st=stake(r);const rs=reasonsFor(r);
   return '<div class="rec'+(hero?' hero':'')+'"><div class="top"><div><div class="xs mut">'+esc(GROUPS[r.mk]||r.mk)+'</div><div class="nm">'+esc(r.label)+'</div><div class="sm">'+stars(r.rate||rateRow(r))+' <span class="xs mut">keyakinan '+esc((r.conf||'').toLowerCase())+'</span></div></div><div style="text-align:right"><div class="od">'+fmtOdd(r.odd)+'</div><div class="ev p">EV +'+(r.ev*100).toFixed(1)+'%</div></div></div>'+
   '<div class="tags"><span class="tag">Peluang '+pct(r.W,1)+'</span><span class="tag">Fair '+fmtOdd(r.fair)+'</span><span class="tag a">Stake '+rp(st)+'</span>'+(r.oddSrc?'<span class="tag">'+esc(r.oddSrc)+'</span>':'')+'</div>'+
+  (A.live?'<div class="tags">'+ageTag(oddAgeOf(r))+(indepP(r)!=null?'<span class="tag">Model independen '+pct(indepP(r),1)+'</span>':'')+(r.mp!=null?'<span class="tag">Implied pasar '+pct(r.mp,1)+'</span>':'')+'</div><p class="sm" style="margin:6px 0 0"><b>Alasan:</b> '+esc(liveReason(r))+'</p>':'')+
   '<div class="row" style="margin-top:8px"><button class="bLog" data-k="'+esc(r.k)+'" style="min-height:36px;font-size:13px">Catat bet</button></div><details class="why"'+(hero?' open':'')+'><summary>Kenapa?</summary><ul>'+rs.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></details></div>'}
 function recText(list){return A.home+' vs '+A.away+(A.live?' (LIVE '+(A.live.elapsed||0)+"')":'')+'\n'+list.map((r,i)=>(i+1)+'. '+(GROUPS[r.mk]||r.mk)+': '+r.label+' @ '+fmtOdd(r.odd)+' | peluang '+pct(r.W)+' | EV +'+(r.ev*100).toFixed(1)+'% | stake '+rp(stake(r))).join('\n')}
 function targetsList(){const targets=[];const pick=(mk,sels,line)=>{const rs=sels.map(s=>R1(mk,s,line)).filter(Boolean);if(!rs.length)return;rs.sort((a,b)=>b.W-a.W);targets.push(rs[0])};
@@ -822,7 +852,7 @@ function renderMkt(){const order=Object.keys(GROUPS);const by={};A.rows.forEach(
     '<div class="mrow hd"><span>Pilihan · peluang · fair</span><span class="r">'+(myBookOn()?esc(S.myBook):'Terbaik')+'</span><span class="r">Odds Anda</span><span class="r">EV</span></div>'+
     rs.map(r=>'<div class="mrow"><span>'+esc(r.label)+'<span class="bk">'+pct(r.W,1)+(r.W+r.L<0.999?' · push '+pct(1-r.W-r.L):'')+' · fair '+fmtOdd(r.fair)+(r.mp!=null?' · pasar '+pct(r.mp,1):'')+'</span>'+rawList(r.k)+'</span><span class="r">'+(A.oidx[r.k]&&A.oidx[r.k].price?fmtOdd(A.oidx[r.k].price)+'<span class="bk">'+esc(A.oidx[r.k].pbook.slice(0,12))+'</span>':'–')+'</span><input data-k="'+esc(r.k)+'" inputmode="decimal" value="'+(A.userOdds[r.k]?fmtOdd(A.userOdds[r.k]):'')+'" aria-label="Odds untuk '+esc(r.label)+'"><span class="ev '+(r.ev==null?'':r.ev>0?'p':'n')+'" id="ev_'+esc(r.k).replace(/[^a-zA-Z0-9]/g,'_')+'">'+(r.ev==null?'–':(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%')+'</span></div>').join('')+'</details>'});
   $('#tMkt').innerHTML=oddsCheckCard()+html;
-  $('#tMkt').querySelectorAll('input[data-k]').forEach(inp=>{inp.onchange=()=>{const k=inp.dataset.k;const d=toDec(inp.value);if(d)A.userOdds[k]=d;else delete A.userOdds[k];const r=A.rowMap[k];if(r){scoreRow(r);const el=document.getElementById('ev_'+k.replace(/[^a-zA-Z0-9]/g,'_'));if(el){el.textContent=r.ev==null?'–':(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%';el.className='ev '+(r.ev==null?'':r.ev>0?'p':'n')}}renderSum();renderRec()}});
+  $('#tMkt').querySelectorAll('input[data-k]').forEach(inp=>{inp.onchange=()=>{const k=inp.dataset.k;const d=toDec(inp.value);if(d){A.userOdds[k]=d;A.userOddsAt[k]=Date.now()}else delete A.userOdds[k];const r=A.rowMap[k];if(r){scoreRow(r);const el=document.getElementById('ev_'+k.replace(/[^a-zA-Z0-9]/g,'_'));if(el){el.textContent=r.ev==null?'–':(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%';el.className='ev '+(r.ev==null?'':r.ev>0?'p':'n')}}renderSum();renderRec()}});
   const cs=()=>{const h=num($('#mcH').value),a=num($('#mcA').value),k=num($('#mkT').value);A.cor=h&&a?{h,a}:null;A.card=k||null;compute();renderAll()};['#mcH','#mcA','#mkT'].forEach(s=>$(s).onchange=cs);}
 function renderPas(){const c=A.cons;let html='';
   if(!A.odds.length){$('#tPas').innerHTML='<div class="card"><p class="sm mut">Belum ada odds. Dengan API key, halaman ini membandingkan puluhan bandar, menghitung margin, menghilangkan vig, dan mencatat pergerakan odds setiap kali Anda membuka pertandingan.</p></div>';return}
@@ -897,45 +927,18 @@ async function runAI(){const out=$('#aiOut');let sample=null;try{sample=typeof c
 
 /* ---------- LIVE / in-play ---------- */
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-const WT=(a,b)=>0.85*(b-a)+0.15*(b*b-a*a)/96;
-function liveShare(a,b){a=clamp(a,0,96);b=clamp(b,0,96);return b<=a?0:WT(a,b)/WT(0,96)}
-function uFromStatus(st,el,ex){el=el||0;ex=ex||0;if(st==='1H')return Math.min(47,el+(el>=45?ex:0));if(st==='HT')return 47;if(st==='2H')return Math.min(96,47+Math.max(0,el-45)+(el>=90?ex:0));if(['ET','BT','P','FT','AET','PEN','SUSP','INT'].includes(st))return 96;return 0}
-function uFromMinute(m){return m<=45?m:Math.min(96,47+(m-45))}
-function obsXG(s){if(!s)return null;if(s.xg!=null)return s.xg;if(s.inbox!=null&&s.outbox!=null)return 0.11*s.inbox+0.03*s.outbox+0.08*(s.sot||0);if(s.sot!=null)return 0.3*s.sot+0.05*Math.max(0,(s.shots||0)-s.sot);return null}
 function fitLive(p,line,pOver,cur){const err=(lh,la)=>{const P=pois(lh,12),Q=pois(la,12);let H=0,Aw=0,O=0;
     for(let i=0;i<12;i++)for(let j=0;j<12;j++){const q=P[i]*Q[j];const h=cur.h+i,a=cur.a+j;if(h>a)H+=q;else if(a>h)Aw+=q;if(line!=null&&h+a>line)O+=q}
     let e=(H-p.H)**2+(Aw-p.A)**2;if(pOver!=null)e+=(O-pOver)**2;return e};
   let best=null;for(let lh=0.01;lh<=3.5;lh+=0.04)for(let la=0.01;la<=3.5;la+=0.04){const e=err(lh,la);if(!best||e<best.e)best={lh,la,e}}
   const b0={...best};for(let lh=Math.max(0.005,b0.lh-0.04);lh<=b0.lh+0.04;lh+=0.008)for(let la=Math.max(0.005,b0.la-0.04);la<=b0.la+0.04;la+=0.008){const e=err(lh,la);if(e<best.e)best={lh,la,e}}
   return best}
-function liveLam(){const L=A.live;const pre=L.pre||{lh:1.4,la:1.1,src:'default'};const u=L.u;const rem=liveShare(u,96),done=1-rem;
-  const d=L.score.h-L.score.a;let sh=1,sa=1;
-  if(d===1){sh=0.92;sa=1.12}else if(d===-1){sh=1.12;sa=0.92}else if(d>=2){sh=0.95;sa=1.05}else if(d<=-2){sh=1.05;sa=0.95}
-  const red={h:Math.pow(0.67,L.red.h)*Math.pow(1.3,L.red.a),a:Math.pow(0.67,L.red.a)*Math.pow(1.3,L.red.h)};
-  const perf={h:1,a:1};
-  if(done>=0.15){const xh=obsXG(L.stats.h),xa=obsXG(L.stats.a);
-    if(xh!=null){const e=Math.max(0.05,pre.lh*done);perf.h=clamp(Math.pow((xh+e)/(2*e),0.6),0.75,1.35)}
-    if(xa!=null){const e=Math.max(0.05,pre.la*done);perf.a=clamp(Math.pow((xa+e)/(2*e),0.6),0.75,1.35)}}
-  const md=clamp((L.mom?L.mom.h-L.mom.a:0),-5,5);const mom={h:1+0.016*md,a:1-0.016*md};
-  L.f={state:{h:sh,a:sa},red,perf,mom,rem};
-  const base={lh:pre.lh*rem*sh*red.h*perf.h*mom.h*(1+A.adj.h/100),la:pre.la*rem*sa*red.a*perf.a*mom.a*(1+A.adj.a/100)};
-  A.src={live:{lh:base.lh,la:base.la}};let out=base;const x=A.cons['1X2|'];
-  if(x&&rem>0.01){const ou=mainOU(A.cons);const f=fitLive(x.fair,ou?ou.l:null,ou?ou.v.fair.O:null,L.score);A.src.market={lh:f.lh,la:f.la,src:x.src};
-    const w=pre.src==='default'?Math.max(S.wLive,0.85):S.wLive;out={lh:(1-w)*base.lh+w*f.lh,la:(1-w)*base.la+w*f.la}}
-  return{lh:Math.max(0.001,out.lh),la:Math.max(0.001,out.la),base}}
-function buildLive(lam){const L=A.live;const u=L.u,tot=Math.max(1e-9,liveShare(u,96));const in1=u<47;const f1=in1?liveShare(u,47)/tot:0;
-  const N=8,H1=pois(lam.lh*f1,N),A1=pois(lam.la*f1,N),H2=pois(lam.lh*(1-f1),N),A2=pois(lam.la*(1-f1),N);
-  const ht=L.ht||{h:L.score.h,a:L.score.a};const cells=[];let s=0;
-  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const pij=H1[i]*A1[j];if(pij<1e-11)continue;for(let k=0;k<N;k++)for(let l=0;l<N;l++){const p=pij*H2[k]*A2[l];if(p<1e-12)continue;
-    let h1,a1,h2,a2;if(in1){h1=L.score.h+i;a1=L.score.a+j;h2=k;a2=l}else{h1=ht.h;a1=ht.a;h2=L.score.h-ht.h+k;a2=L.score.a-ht.a+l}
-    cells.push({h1,a1,h2,a2,h:h1+h2,a:a1+a2,xr:i+k,yr:j+l,p});s+=p}}
-  cells.forEach(c=>c.p/=s);return{lh:lam.lh,la:lam.la,Lh:lam.lh,La:lam.la,u,in1,cells,live:true}}
 function catalogLive(m){const L=A.live,cur=L.score,g=cur.h+cur.a;const out=new Map();const add=(mk,sel,line)=>{const s=makeSel(mk,sel,line);if(s&&!out.has(s.k))out.set(s.k,s)};
   ['H','D','A'].forEach(s=>add('1X2',s));['1X','12','X2'].forEach(s=>add('DC',s));['H','A'].forEach(s=>add('DNB',s));['H','N','A'].forEach(s=>add('NG',s));
   const fa=fairLine(m,'AHL');[-0.5,-0.25,0,0.25,0.5].forEach(d=>{const l=fa+d;add('AHL','H',l);add('AHL','A',-l)});
   const ft=fairLine(m,'OU');new Set([g+0.5,g+1.5,g+2.5,g+3.5,ft-0.25,ft,ft+0.25].filter(l=>l>g)).forEach(l=>{add('OU','O',l);add('OU','U',l)});
   [0.5,1.5].forEach(d=>['O','U'].forEach(s=>{add('TTH',s,cur.h+d);add('TTA',s,cur.a+d)}));
-  [5,10,15].forEach(n=>{if(m.u+n<=96)['Y','N'].forEach(s=>add('GN',s,n))});
+  [5,10,15].forEach(n=>{if(m.u+n<=TOT)['Y','N'].forEach(s=>add('GN',s,n))});
   if(!(cur.h>0&&cur.a>0))['Y','N'].forEach(s=>add('BTTS',s));
   if(cur.a===0)['Y','N'].forEach(s=>{add('CSH',s);add('WTNH',s)});if(cur.h===0)['Y','N'].forEach(s=>{add('CSA',s);add('WTNA',s)});
   if(m.in1){['H','D','A'].forEach(s=>add('HT1X2',s));const g1=cur.h+cur.a;[0.5,1.5].forEach(d=>['O','U'].forEach(s=>add('OU1H',s,g1+d)));['H','D','A'].forEach(p=>['H','D','A'].forEach(q=>add('HTFT',p+'/'+q)));if(!(cur.h>0&&cur.a>0))['Y','N'].forEach(s=>add('BTTS1H',s))}
@@ -945,14 +948,6 @@ function catalogLive(m){const L=A.live,cur=L.score,g=cur.h+cur.a;const out=new M
     [['CORH',L.corNow.h+A.cor.h,L.corNow.h],['CORA',L.corNow.a+A.cor.a,L.corNow.a]].forEach(([mk,mu,now])=>{const c=Math.floor(mu)+0.5;[0,1].forEach(d=>c+d>now&&['O','U'].forEach(s=>add(mk,s,c+d)))})}
   if(A.card!=null){const t=L.cardNow+A.card,b=Math.floor(t)+0.5;[0,1,2].forEach(d=>b+d>L.cardNow&&['O','U'].forEach(s=>add('CARD',s,b+d)))}
   return out}
-function liveSidebetMu(){const L=A.live;const remT=clamp((96-L.u)/96,0,1),done=1-remT;const pc=L.preCor||{h:5.3,a:4.3},pk=L.preCard||4.2;
-  const wl=clamp((done-0.1)/0.7,0,0.75);const rate=(now,pre)=>done>0.05?(1-wl)*pre+wl*(now/done):pre;
-  let rh=rate(L.corNow.h,pc.h),ra=rate(L.corNow.a,pc.a),rec=null;
-  if(L.snaps&&L.snaps.length>1){const nw=L.snaps[L.snaps.length-1];const ref=L.snaps.slice().reverse().find(x=>x.u<=L.u-10);if(ref){const du=Math.max(1,L.u-ref.u);rec={h:(nw.h.cor-ref.h.cor)/du*96,a:(nw.a.cor-ref.a.cor)/du*96,du:Math.round(du)};rh=0.8*rh+0.2*rec.h;ra=0.8*ra+0.2*rec.a}}
-  const d=L.score.h-L.score.a;const sh=d<0?1.15:d>0?0.9:1,sa=d>0?1.15:d<0?0.9:1;
-  const rdh=Math.pow(0.85,L.red.h)*Math.pow(1.1,L.red.a),rda=Math.pow(0.85,L.red.a)*Math.pow(1.1,L.red.h);
-  A.cor={h:remT*rh*sh*rdh,a:remT*ra*sa*rda};const kr=done>0.05?(1-wl)*pk+wl*(L.cardNow/done):pk;A.card=remT*kr*(Math.abs(d)<=1&&L.u>60?1.1:1);
-  L.corPace={h:rh,a:ra,rec,wl,remT,st:{h:sh*rdh,a:sa*rda}}}
 function normLive(j){const out=[];const r=j&&j.response&&j.response[0];A.liveOddsMeta=null;if(!r)return out;
   try{const up=r.update?Date.parse(r.update):NaN;const st=r.fixture&&r.fixture.status;const gl=r.teams&&r.teams.home&&r.teams.home.goals!=null?{h:r.teams.home.goals,a:r.teams.away.goals}:null;
     A.liveOddsMeta={age:isFinite(up)?(Date.now()-up)/1000:null,el:st&&st.elapsed!=null?st.elapsed:null,scoreMismatch:!!(gl&&A.live&&(gl.h!==A.live.score.h||gl.a!==A.live.score.a))}}catch(e){}
@@ -976,29 +971,9 @@ function normLive(j){const out=[];const r=j&&j.response&&j.response[0];A.liveOdd
       else if(/(final|correct) score/.test(n)&&!/half/.test(n)){const mm=val.match(/^(\d+)\s*[:-]\s*(\d+)$/);m=mm?{mk:'CS',sel:mm[1]+'-'+mm[2]}:null}
       if(m)rows.push({...m,odd:o})});
     if(rows.length&&rows[0].mk==='AHL')fixAHPairs(rows);
-    rows.forEach(r=>out.push({k:key(r.mk,r.sel,r.line??null),mk:r.mk,sel:r.sel,line:r.line??null,book:'Live (API-Football)',odd:r.odd,src:'LIVE'}))});
+    const lts=A.liveOddsMeta&&A.liveOddsMeta.age!=null?Date.now()-A.liveOddsMeta.age*1000:null;rows.forEach(r=>out.push({k:key(r.mk,r.sel,r.line??null),mk:r.mk,sel:r.sel,line:r.line??null,book:'Live (API-Football)',odd:r.odd,src:'LIVE',ts:lts}))});
   return out}
-function parseLiveFixture(f){const st=f.fixture.status;const L=A.live;L.status=st.short;L.elapsed=st.elapsed;L.u=uFromStatus(st.short,st.elapsed,st.extra);
-  L.score={h:f.goals.home||0,a:f.goals.away||0};const hs=f.score&&f.score.halftime;L.ht=hs&&hs.home!=null?{h:hs.home,a:hs.away}:null;
-  const ev=f.events||[];L.events=ev;L.red={h:0,a:0};L.cardNow=0;
-  L.lastEv=null;ev.forEach(e=>{const t=e.time&&e.time.elapsed;if(t!=null&&(e.type==='Goal'||(e.type==='Card'&&/red|second yellow/i.test(e.detail||''))))L.lastEv=Math.max(L.lastEv??0,t)});
-  ev.forEach(e=>{if(e.type!=='Card')return;L.cardNow++;if(/red|second yellow/i.test(e.detail||'')){if(e.team.id===A.hid)L.red.h++;else L.red.a++}});
-  const g=(arr,n)=>{const s=(arr||[]).find(x=>x.type===n);return s?num(String(s.value).replace('%','')):null};
-  const st2=tid=>{const t=(f.statistics||[]).find(x=>x.team.id===tid);const a=t&&t.statistics;return a?{shots:g(a,'Total Shots'),sot:g(a,'Shots on Goal'),cor:g(a,'Corner Kicks'),pos:g(a,'Ball Possession'),xg:g(a,'expected_goals'),inbox:g(a,'Shots insidebox'),outbox:g(a,'Shots outsidebox')}:{}};
-  L.stats={h:st2(A.hid),a:st2(A.aid)};L.corNow={h:L.stats.h.cor||0,a:L.stats.a.cor||0};
-  if(f.lineups&&f.lineups.length)A.data.lu=f.lineups;}
-function liveSnap(){const L=A.live;const k='ab_live_'+(A.fid||'man');const arr=LS.get(k,[]);const pr=s=>({shots:s.shots||0,sot:s.sot||0,cor:s.cor||0,xg:s.xg||0});
-  const last=arr[arr.length-1];if(!last||last.u!==L.u||Date.now()-last.t>50000)arr.push({t:Date.now(),u:L.u,h:pr(L.stats.h),a:pr(L.stats.a),x:A.cons['1X2|']?A.cons['1X2|'].fair:null});
-  LS.set(k,arr.slice(-120));const ref=arr.slice().reverse().find(s=>s.u<=L.u-8)||arr[0];
-  const p=(n,o)=>(n.shots-o.shots)+2*(n.sot-o.sot)+(n.cor-o.cor);const now=arr[arr.length-1];
-  L.mom=ref&&ref!==now?{h:p(now.h,ref.h),a:p(now.a,ref.a),since:Math.round(L.u-ref.u)}:{h:0,a:0,since:0};L.snaps=arr}
-async function livePre(f){const k='ab_pre_'+f.fixture.id;const s=LS.get(k);if(s)return s;const lg=f.league;
-  const r=await pool({hs:()=>afGet('teams/statistics',{league:lg.id,season:lg.season,team:f.teams.home.id},180),as:()=>afGet('teams/statistics',{league:lg.id,season:lg.season,team:f.teams.away.id},180),st:()=>afGet('standings',{league:lg.id,season:lg.season},360)},3);
-  let lgAvg={h:1.5,a:1.2};try{let hg=0,hp=0,ag=0,ap=0;r.st.response[0].league.standings.forEach(g=>g.forEach(t=>{hg+=t.home.goals.for;hp+=t.home.played;ag+=t.away.goals.for;ap+=t.away.played}));if(hp>10&&ap>10)lgAvg={h:hg/hp,a:ag/ap}}catch(e){}
-  const st=statLam(r.hs&&r.hs.response,r.as&&r.as.response,lgAvg);if(!st)return null;
-  const cardAvg=x=>{try{const sum=o=>Object.values(o).reduce((a,v)=>a+(v.total||0),0);return(sum(x.cards.yellow)+sum(x.cards.red))/Math.max(1,x.fixtures.played.total)}catch(e){return null}};
-  const ch=cardAvg(r.hs.response),ca=cardAvg(r.as.response);const o={lh:st.lh,la:st.la,card:ch!=null&&ca!=null?ch+ca:null,src:'statistik musim'};LS.set(k,o);return o}
-let LFX=[],liveTimer=null;
+let LFX=[];
 async function loadLive(){$('#lvInfo').innerHTML='<span class="spin"></span> memuat…';
   try{if(!await testFetch()){$('#lvInfo').textContent='';$('#lvList').innerHTML=envMsg();return}
     const tz=S.tz||'Asia/Jakarta';const j=await afGet('fixtures',{live:'all',timezone:tz},0.5);LFX=j.response||[];$('#lvInfo').textContent=LFX.length+' laga sedang berjalan';renderLive()}
@@ -1009,41 +984,17 @@ function renderLive(){const q=normName($('#lvQ').value);const list=LFX.filter(f=
   ks.forEach(k=>{const fs=g.get(k);h+='<div class="lg">'+esc(fs[0].league.country)+' · '+esc(fs[0].league.name)+'</div>';
     fs.forEach(f=>{const st=f.fixture.status;h+='<button class="fx" data-id="'+f.fixture.id+'"><span class="t" style="color:var(--acc)">'+esc(st.short==='HT'?'HT':(st.elapsed||0)+"'")+'</span><span><span class="tm">'+esc(f.teams.home.name)+'</span><br><span class="tm">'+esc(f.teams.away.name)+'</span></span><span class="sc">'+(f.goals.home??0)+'-'+(f.goals.away??0)+'</span></button>'})});
   $('#lvList').innerHTML=h||'<p class="sm mut">Tidak ada laga live yang cocok.</p>'}
-async function liveAnalyze(id){const f=LFX.find(x=>x.fixture.id===id);if(!f)return;const lg=f.league;
-  A=newA({home:f.teams.home.name,away:f.teams.away.name,hid:f.teams.home.id,aid:f.teams.away.id,fid:id,leagueId:lg.id,leagueName:lg.name,country:lg.country,season:lg.season,date:f.fixture.date,
-    live:{u:0,score:{h:0,a:0},red:{h:0,a:0},stats:{h:{},a:{}},corNow:{h:0,a:0},cardNow:0,events:[],pre:null}});
-  show('ana');setStatus('<span class="spin"></span> mengambil data live…');parseLiveFixture(f);renderScore();
-  try{const p=await livePre(f);if(p){A.live.pre=p;if(p.cor)A.live.preCor=p.cor;if(p.card)A.live.preCard=p.card}}catch(e){A.errors.push('pra-laga: '+e.message)}
-  await liveRefresh()}
-let liveBusy=false;
-async function liveRefresh(){if(!A||!A.live||!A.fid||liveBusy)return;liveBusy=true;const me=A;try{
-  const e0=A.errors.length;const r=await pool({fx:()=>afGet('fixtures',{id:A.fid},0.25),od:()=>afGet('odds/live',{fixture:A.fid},0.25)},2);if(A!==me)return;
-  const errs=A.errors.slice(e0);A.live.fetchErr=errs.find(x=>x.startsWith('fx:'))||null;A.live.oddsErr=errs.find(x=>x.startsWith('od:'))||null;
-  const f0=r.fx&&r.fx.response&&r.fx.response[0];
-  if(f0){parseLiveFixture(f0);const L=A.live;L.statsAvail=!!(f0.statistics&&f0.statistics.length);L.upd=Date.now();
-    const sig=JSON.stringify(L.stats);if(sig!==L.sig){L.sig=sig;L.sigAt=Date.now();L.sigMin=L.elapsed}}
-  else if(!A.live.fetchErr)A.live.fetchErr='Laga tidak ditemukan di API.';
-  A.odds=normLive(r.od);A.oaLiveFresh=false;
-  if(S.oaKey){try{const oa=await fetchOddsApiLive();if(oa.length){A.oaLiveFresh=true;if(A.liveOddsMeta&&A.liveOddsMeta.age!=null&&A.liveOddsMeta.age>150)A.odds=[];A.odds=A.odds.concat(oa)}}catch(e){A.oaLiveNote='gagal: '+e.message}}
-  A.cons=consensus(A.odds);liveSnap();liveSidebetMu();A.guard=liveGuard();compute();
-  const t=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});setStatus('Update '+t+' · '+(A.odds.length?A.odds.length+' odds live':'tanpa odds live')+(S.oaKey?' · The Odds API: '+esc(A.oaLiveNote||'-'):''));renderAll();
-  if(['FT','AET','PEN'].includes(A.live.status))stopLive()}finally{liveBusy=false}}
-function stopLive(){if(liveTimer){clearInterval(liveTimer);liveTimer=null}const s=$('#lvAuto');if(s)s.value='0'}
-function setAuto(sec){stopLive();S.liveInt=sec;LS.set('ab_set',S);if(sec>0&&A&&A.fid)liveTimer=setInterval(liveRefresh,sec*1000);const s=$('#lvAuto');if(s)s.value=String(sec)}
 function liveManual(){const g=id=>num($(id).value);const mn=clamp(g('#lmMin')??0,0,95);
   A=newA({home:$('#lmH').value||'Home',away:$('#lmA').value||'Away',manual:true,live:{u:uFromMinute(mn),elapsed:mn,status:mn<=45?'1H':'2H',score:{h:g('#lmSh')||0,a:g('#lmSa')||0},
     ht:mn>45&&g('#lmHh')!=null&&g('#lmHa')!=null?{h:g('#lmHh'),a:g('#lmHa')}:null,red:{h:g('#lmRh')||0,a:g('#lmRa')||0},
     stats:{h:{sot:g('#lmTh'),shots:null,xg:g('#lmXh')},a:{sot:g('#lmTa'),shots:null,xg:g('#lmXa')}},corNow:{h:g('#lmCh')||0,a:g('#lmCa')||0},cardNow:g('#lmK')||0,events:[],
-    pre:{lh:g('#lmPh')||1.4,la:g('#lmPa')||1.1,src:g('#lmPh')?'input manual':'default'}}});
-  const add=(mk,sel,line,odd)=>{if(odd)A.odds.push({k:key(mk,sel,line),mk,sel,line,book:'Pasaran live Anda',odd,src:'M'})};
+    pre:g('#lmPh')&&g('#lmPa')?{lh:g('#lmPh'),la:g('#lmPa'),src:'input manual',parts:['manual']}:null,priorOk:!!(g('#lmPh')&&g('#lmPa')),reds:[],pens:{h:0,a:0}}});A.userOddsAt={};applyAdded(null);A.live.added=addedSummary([],[]);
+  {const L=A.live;['h','a'].forEach(s=>{for(let i=0;i<(L.red[s]||0);i++)L.reds.push({side:s,u:L.u,min:mn})})}
+  const add=(mk,sel,line,odd)=>{if(odd)A.odds.push({k:key(mk,sel,line),mk,sel,line,book:'Pasaran live Anda',odd,src:'M',ts:Date.now()})};
   add('1X2','H',null,toDec($('#lo1').value));add('1X2','D',null,toDec($('#loX').value));add('1X2','A',null,toDec($('#lo2').value));
   const ol=g('#loL');if(ol!=null){add('OU','O',ol,toDec($('#loO').value));add('OU','U',ol,toDec($('#loU').value))}
   const al=g('#laL');if(al!=null){add('AHL','H',al,toDec($('#laH').value));add('AHL','A',-al,toDec($('#laA').value))}
-  A.live.pre.lh=A.live.pre.lh;A.cons=consensus(A.odds);liveSidebetMu();A.live.mom={h:0,a:0,since:0};A.guard=liveGuard();compute();show('ana');setStatus('Live manual — ubah angka lalu analisis ulang untuk update');renderAll()}
-function liveCornerCard(){const L=A.live,cp=L.corPace;if(!cp||!A.cor)return '';const now=L.corNow.h+L.corNow.a,rem=A.cor.h+A.cor.a;
-  const ln=Math.floor(now+rem)+0.5;const o=R1('COR','O',ln);
-  return '<div class="card"><h2>Corner live</h2><div class="kpis"><div class="kpi"><b>'+L.corNow.h+' - '+L.corNow.a+'</b><span>Corner sekarang</span></div><div class="kpi"><b>'+(cp.h+cp.a).toFixed(1)+'</b><span>Laju per 90 menit</span></div><div class="kpi"><b>'+rem.toFixed(1)+'</b><span>Perkiraan sisa corner</span></div><div class="kpi"><b>'+(now+rem).toFixed(1)+'</b><span>Perkiraan total akhir</span></div></div>'+
-    '<p class="xs mut" style="margin-top:8px">Laju = '+Math.round((1-cp.wl)*100)+'% rata-rata pra-laga + '+Math.round(cp.wl*100)+'% laju aktual laga ini'+(cp.rec?', dikoreksi laju '+cp.rec.du+' menit terakhir ('+(cp.rec.h+cp.rec.a).toFixed(1)+'/90)':'')+'. Sisa waktu '+Math.round(cp.remT*96)+' menit'+(L.u<47&&L.u>=25?' (menit 25–HT: laju tidak diekstrapolasi lurus — 75% maksimal dari laju aktual, sisanya rata-rata pra-laga)':'')+'. Situasi skor & kartu merah: '+esc(A.home)+' ×'+cp.st.h.toFixed(2)+', '+esc(A.away)+' ×'+cp.st.a.toFixed(2)+'.'+(o?' Over '+ln+': '+pct(o.W)+' (wajar '+fmtOdd(o.fair)+').':'')+'</p>'+['O','U'].map(sl=>{const r=R1('COR',sl,ln);const why=r&&cornerRule(r);return why?'<div class="note err"><b>AVOID '+esc(r.label)+':</b> '+esc(why)+'</div>':''}).join('')+'</div>'}
+  A.oddsAgeMin=A.odds.length?0:null;A.cons=consensus(A.odds);momentumLive();liveSidebetMu();A.guard=liveGuard();compute();probSnap();show('ana');setStatus('Live manual — ubah angka lalu analisis ulang untuk update');renderAll()}
 function liveQuickCard(){const bk=myBookOn()?S.myBook:'bandar Anda';const q=A.quick||{};const v=k=>q[k]!=null?esc(q[k]):'';
   return '<div class="card"><h2>Odds live '+esc(bk)+'</h2><p class="xs mut" style="margin-top:-4px">Ketik odds yang tampil di '+esc(bk)+' sekarang (format '+({dec:'Desimal',hk:'HK',my:'Malay',id:'Indo'}[S.fmt])+'). Model membandingkan dengan laju sisa laga.</p>'+
   '<div class="grid3"><div><label for="qCl">Line corner</label><input id="qCl" inputmode="decimal" value="'+v('cl')+'"></div><div><label for="qCo">Over</label><input id="qCo" inputmode="decimal" value="'+v('co')+'"></div><div><label for="qCu">Under</label><input id="qCu" inputmode="decimal" value="'+v('cu')+'"></div>'+
@@ -1053,47 +1004,9 @@ function liveQuickCard(){const bk=myBookOn()?S.myBook:'bandar Anda';const q=A.qu
 function quickResult(){const ks=A.quickKeys||[];const rs=ks.map(k=>A.rowMap[k]).filter(r=>r&&r.odd);if(!rs.length)return '';
   return '<div class="scroll" style="margin-top:10px"><table><tr><th>Pilihan</th><th class="n">Peluang</th><th class="n">Wajar</th><th class="n">Odds</th><th class="n">EV</th></tr>'+rs.map(r=>'<tr><td>'+esc(r.label)+'</td><td class="n">'+pct(r.W,1)+'</td><td class="n">'+fmtOdd(r.fair)+'</td><td class="n">'+fmtOdd(r.odd)+'</td><td class="n ev '+(r.ev>0?'p':'n')+'">'+(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%</td></tr>').join('')+'</table></div><p class="xs mut">Yang lolos pengaman (edge ≥ '+Math.max(S.minEdge,S.minEdgeLive)+'%) ikut muncul di Bet live teratas.</p>'}
 function applyQuick(){const g=id=>$(id).value.trim();const q={cl:g('#qCl'),co:g('#qCo'),cu:g('#qCu'),gl:g('#qGl'),go:g('#qGo2'),gu:g('#qGu'),al:g('#qAl'),ah:g('#qAh'),aa:g('#qAa')};A.quick=q;
-  (A.quickKeys||[]).forEach(k=>delete A.userOdds[k]);const keys=[];const put=(mk,sel,line,raw)=>{const d=toDec(raw);if(d&&line!=null&&isFinite(line)||d&&line===null){const k=key(mk,sel,line);A.userOdds[k]=d;keys.push(k)}};
+  (A.quickKeys||[]).forEach(k=>delete A.userOdds[k]);const keys=[];const put=(mk,sel,line,raw)=>{const d=toDec(raw);if(d&&line!=null&&isFinite(line)||d&&line===null){const k=key(mk,sel,line);A.userOdds[k]=d;A.userOddsAt[k]=Date.now();keys.push(k)}};
   const cl=num(q.cl),gl=num(q.gl),al=num(q.al);if(cl!=null){put('COR','O',cl,q.co);put('COR','U',cl,q.cu)}if(gl!=null){put('OU','O',gl,q.go);put('OU','U',gl,q.gu)}if(al!=null){put('AHL','H',al,q.ah);put('AHL','A',-al,q.aa)}
-  A.quickKeys=keys;compute();renderAll()}
-function renderLiveSum(){const L=A.live,m=A.m;const h=R1('1X2','H'),d=R1('1X2','D'),a=R1('1X2','A'),nh=R1('NG','H'),nn=R1('NG','N'),na=R1('NG','A'),g10=R1('GN','Y',10);
-  const f=L.f||{};const x2=v=>'×'+(v||1).toFixed(2);const S2=L.stats;const sv=(s,k)=>{if(k==='xgx'){if(!s)return '–';if(s.xg!=null)return s.xg;const e=obsXG(s);return e!=null?e.toFixed(2)+' (est.)':'–'}return s&&s[k]!=null?s[k]:'–'};
-  const ev=(L.events||[]).filter(e=>e.type==='Goal'||e.type==='Card'||e.type==='subst').map(e=>({...e,_t:((e.time&&e.time.elapsed)||0)+((e.time&&e.time.extra)||0)/100})).sort((x,y)=>y._t-x._t).slice(0,14);
-  const rc=recs();
-  const ls=liveStatus();
-  const hl=(()=>{if(!A.fid)return '';const L=A.live,w=[];if(L.fetchErr)w.push('<b>Data live gagal diambil:</b> '+esc(L.fetchErr.replace(/^fx: /,''))+(/limit|quota|request/i.test(L.fetchErr)?' — kemungkinan kuota API habis atau terlalu banyak request per menit.':''));
-    if(L.statsAvail===false)w.push('API-Football <b>tidak menyediakan statistik live</b> untuk laga/liga ini — tembakan, corner, xG akan kosong. Skor, menit, dan kartu tetap jalan.');
-    if(L.sigAt&&L.statsAvail&&Date.now()-L.sigAt>240000&&L.elapsed-(L.sigMin||0)>=4)w.push('Statistik dari API belum berubah sejak menit '+L.sigMin+' — sumber data sedang tertinggal.');
-    return '<div class="note'+(w.length?' err':'')+'" style="margin-top:10px">'+(w.length?w.join('<br>'):'Data live normal.')+' <span class="xs">Update terakhir: <b id="updAgo">–</b>'+(liveTimer?' · otomatis tiap '+S.liveInt+' detik':' · <b>refresh otomatis mati</b>')+'</span></div>'})();
-  $('#tSum').innerHTML=hl+'<div class="status '+ls[0]+'"><b>'+ls[0]+'</b><span>'+esc(ls[1])+'</span></div>'+htScenarios()+'<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Live</h2><span class="tag a">'+esc(L.status==='HT'?'Turun minum':(L.elapsed||0)+"'")+(L.red.h||L.red.a?' · merah '+L.red.h+'-'+L.red.a:'')+'</span></div>'+
-  '<p class="xs mut" style="margin:4px 0 0">Peluang hasil akhir dari skor sekarang</p><div class="bar"><div style="width:'+h.W*100+'%;background:var(--pitch2)">'+pct(h.W)+'</div><div style="width:'+d.W*100+'%;background:#7d8a83">'+pct(d.W)+'</div><div style="width:'+a.W*100+'%;background:#2d6f9e">'+pct(a.W)+'</div></div>'+
-  '<div class="row sm mut" style="justify-content:space-between"><span>'+esc(A.home)+' '+fmtOdd(h.fair)+'</span><span>Seri '+fmtOdd(d.fair)+'</span><span>'+esc(A.away)+' '+fmtOdd(a.fair)+'</span></div>'+
-  '<p class="xs mut" style="margin:10px 0 0">Gol berikutnya</p><div class="bar" style="height:28px"><div style="width:'+nh.W*100+'%;background:var(--pitch2)">'+pct(nh.W)+'</div><div style="width:'+nn.W*100+'%;background:#7d8a83">'+pct(nn.W)+'</div><div style="width:'+na.W*100+'%;background:#2d6f9e">'+pct(na.W)+'</div></div>'+
-  '<div class="row xs mut" style="justify-content:space-between"><span>'+esc(A.home)+'</span><span>Tidak ada gol lagi</span><span>'+esc(A.away)+'</span></div>'+
-  '<div class="kpis" style="margin-top:12px"><div class="kpi"><b>'+(L.score.h+L.score.a+m.Lh+m.La).toFixed(2)+'</b><span>Perkiraan total gol akhir</span></div><div class="kpi"><b>'+(g10?pct(g10.W):'–')+'</b><span>Gol dalam 10 menit</span></div><div class="kpi"><b>'+m.Lh.toFixed(2)+' : '+m.La.toFixed(2)+'</b><span>Sisa gol (λ)</span></div><div class="kpi"><b>'+esc(fmtLine(fairLine(m,'AHL')).split(' ')[0])+'</b><span>Fair AH live home</span></div></div></div>'+
-  '<div class="card"><h2>Bet live teratas</h2>'+(A.guard&&!A.guard.ok?'<div class="note err"><b>Rekomendasi ditahan.</b> '+esc(A.guard.why.join(' '))+'</div>':'')+(liveHidden()?'<p class="xs mut">'+liveHidden()+' pilihan disembunyikan: selisih model vs pasar terlalu besar atau EV tidak wajar (>15%) — biasanya tanda model belum menangkap sesuatu, bukan value.</p>':'')+(rc.all?[...rc.main.slice(0,2),...rc.side.slice(0,3)].map(r=>recCard(r)).join(''):'<p class="sm mut">Belum ada value. '+(A.odds.length?'Odds live tidak memberi edge ≥ '+Math.max(S.minEdge,S.minEdgeLive)+'%.':'Masukkan odds live dari bandar Anda di tab Semua Pasar, atau lihat odds minimal di tab Rekomendasi.')+'</p>')+'</div>'+
-  momentumCard()+liveCornerCard()+liveQuickCard()+
-  '<div class="card"><h2>Statistik & tekanan</h2><div class="scroll"><table><tr><th></th><th class="n">'+esc(A.home.slice(0,12))+'</th><th class="n">'+esc(A.away.slice(0,12))+'</th></tr>'+
-  [['Tembakan','shots'],['On target','sot'],['Dalam kotak','inbox'],['xG','xgx'],['Corner','cor'],['Penguasaan %','pos']].map(([n,k])=>'<tr><td>'+n+'</td><td class="n">'+sv(S2.h,k)+'</td><td class="n">'+sv(S2.a,k)+'</td></tr>').join('')+
-  '<tr><td>Kartu (total)</td><td class="n" colspan="2">'+L.cardNow+'</td></tr></table></div>'+
-  (L.mom&&L.mom.since?'<p class="sm">Tekanan ±'+L.mom.since+' menit terakhir (tembakan + 2×on target + corner): <b>'+esc(A.home)+' '+L.mom.h+'</b> vs <b>'+esc(A.away)+' '+L.mom.a+'</b>'+(Math.abs(L.mom.h-L.mom.a)>=3?' — '+esc(L.mom.h>L.mom.a?A.home:A.away)+' sedang menekan.':'.')+'</p>':'<p class="xs mut">Indeks tekanan muncul setelah beberapa kali refresh.</p>')+'</div>'+
-  '<div class="card"><h2>Faktor model live</h2><div class="scroll"><table><tr><th>Faktor</th><th class="n">'+esc(A.home.slice(0,10))+'</th><th class="n">'+esc(A.away.slice(0,10))+'</th></tr>'+
-  '<tr><td>λ pra-laga <span class="xs mut">'+esc(L.pre?L.pre.src:'default')+'</span></td><td class="n">'+(L.pre?L.pre.lh.toFixed(2):'1.40')+'</td><td class="n">'+(L.pre?L.pre.la.toFixed(2):'1.10')+'</td></tr>'+
-  '<tr><td>Sisa waktu (bobot gol)</td><td class="n" colspan="2">'+pct(f.rem||0)+'</td></tr>'+
-  '<tr><td>Situasi skor</td><td class="n">'+x2(f.state&&f.state.h)+'</td><td class="n">'+x2(f.state&&f.state.a)+'</td></tr>'+
-  '<tr><td>Kartu merah</td><td class="n">'+x2(f.red&&f.red.h)+'</td><td class="n">'+x2(f.red&&f.red.a)+'</td></tr>'+
-  '<tr><td>Performa (xG/shots vs harapan)</td><td class="n">'+x2(f.perf&&f.perf.h)+'</td><td class="n">'+x2(f.perf&&f.perf.a)+'</td></tr>'+
-  '<tr><td>Momentum</td><td class="n">'+x2(f.mom&&f.mom.h)+'</td><td class="n">'+x2(f.mom&&f.mom.a)+'</td></tr>'+
-  '<tr><td>Statistik live → sisa λ</td><td class="n">'+A.src.live.lh.toFixed(2)+'</td><td class="n">'+A.src.live.la.toFixed(2)+'</td></tr>'+
-  (A.src.market?'<tr><td>Pasar live → sisa λ</td><td class="n">'+A.src.market.lh.toFixed(2)+'</td><td class="n">'+A.src.market.la.toFixed(2)+'</td></tr>':'')+
-  '<tr><td><b>Gabungan</b></td><td class="n"><b>'+m.Lh.toFixed(2)+'</b></td><td class="n"><b>'+m.La.toFixed(2)+'</b></td></tr></table></div>'+
-  sl('wL','Bobot pasar live',Math.round(S.wLive*100),0,95,5,'%')+sl('aH','Penyesuaian '+A.home,A.adj.h,-40,40,1,'%')+sl('aA','Penyesuaian '+A.away,A.adj.a,-40,40,1,'%')+
-  (A.fid?'<div class="grid2" style="margin-top:10px"><div><label for="lvAuto">Refresh otomatis</label><select id="lvAuto"><option value="0">Mati</option><option value="60">Tiap 60 detik</option><option value="120">Tiap 2 menit</option></select></div><div><label>&nbsp;</label><button id="lvNow" style="width:100%">Refresh sekarang</button></div></div><p class="xs mut">Tiap refresh = 2 request API. 90 menit @60 detik ≈ 180 request.</p>':'')+'</div>'+
-  (ev.length?'<div class="card"><h2>Kejadian</h2><table>'+ev.map(e=>'<tr><td class="xs">'+esc((e.time&&e.time.elapsed)||'')+(e.time&&e.time.extra?'+'+esc(e.time.extra):'')+"'</td><td>"+(e.type==='Goal'?'<b>GOL</b>':e.type==='Card'?(/red|second/i.test(e.detail)?'Kartu merah':'Kartu kuning'):'Pergantian')+' — '+esc(e.player&&e.player.name)+' <span class="xs mut">'+esc(e.team&&e.team.name)+'</span></td></tr>').join('')+'</table></div>':'');
-  [['wL',v=>{S.wLive=v/100;LS.set('ab_set',S)}],['aH',v=>A.adj.h=v],['aA',v=>A.adj.a=v]].forEach(([id,fn])=>{const el=$('#r_'+id);if(!el)return;el.oninput=()=>{$('#v_'+id).textContent=el.value+'%'};el.onchange=()=>{fn(+el.value);compute();renderAll()}});
-  const qb=$('#qGo');if(qb)qb.onclick=applyQuick;
-  const au=$('#lvAuto');if(au){au.value=String(liveTimer?S.liveInt:0);au.onchange=()=>setAuto(+au.value)}const ln=$('#lvNow');if(ln)ln.onclick=()=>{setStatus('<span class="spin"></span> refresh…');liveRefresh()};}
-
+  A.quickKeys=keys;A.guard=liveGuard();compute();renderAll()}
 /* ---------- Elo rating ---------- */
 function eloCompute(seasons){const R={};const HFA=60,K=20;const pts=[];
   seasons.forEach((list,si)=>{if(si>0)Object.keys(R).forEach(t=>R[t]=1500+0.8*(R[t]-1500));
@@ -1218,27 +1131,10 @@ function renderHC(){const m=A.m;if(!m){$('#tHc').innerHTML='';return}let h='';
     h+='<div class="card"><h2>Corner</h2><div class="kpis"><div class="kpi"><b>'+(now+mu).toFixed(1)+'</b><span>Perkiraan total corner</span></div><div class="kpi"><b>'+(A.live?A.live.corNow.h+A.cor.h:A.cor.h).toFixed(1)+' : '+(A.live?A.live.corNow.a+A.cor.a:A.cor.a).toFixed(1)+'</b><span>Home : Away</span></div>'+(A.live?'':'<div class="kpi"><b>'+(mu*0.46).toFixed(1)+'</b><span>Corner babak 1 (asumsi 46%)</span></div>')+'<div class="kpi"><b>'+pct(R1('COR1X2','H')?R1('COR1X2','H').W:0)+'</b><span>'+esc(A.home)+' corner lebih banyak</span></div></div>'+
       '<table style="margin-top:8px"><tr><th>Line</th><th class="n">Over</th><th class="n">Under</th><th class="n">Fair Over</th></tr>'+lines.map(l=>{let o=0;d.forEach((p,k)=>{if(k+now>l)o+=p});return '<tr><td>'+l+'</td><td class="n">'+pct(o,1)+'</td><td class="n">'+pct(1-o,1)+'</td><td class="n">'+fmtOdd(o>0?1/o:null)+'</td></tr>'}).join('')+'</table>'+
       '<p class="xs mut">Corner: distribusi negative binomial dari rata-rata corner for/against 5 laga'+(A.live?' + laju laga ini':'')+'. Corner babak 1 memakai rasio umum 46% — DATA per menit liga tidak tersedia di API.</p></div>'}
-  else h+='<div class="card"><h2>Corner</h2><p class="sm">'+(A.fid?'DATA TIDAK TERSEDIA — tekan <b>Muat statistik lanjutan</b> di Ringkasan untuk mengambil corner 5 laga terakhir.':'Isi rata-rata corner di tab Semua Pasar.')+'</p></div>';
+  else h+='<div class="card"><h2>Corner</h2><p class="sm">'+(A.fid?'DATA TIDAK TERSEDIA — API tidak mengembalikan statistik corner untuk laga-laga terakhir tim ini.':'Isi rata-rata corner di tab Semua Pasar.')+'</p></div>';
   $('#tHc').innerHTML=h}
 
 /* ---------- live: status, momentum 15', skenario HT, pace corner ---------- */
-function win15(){const L=A.live,sn=L.snaps||[];if(sn.length<2)return null;const now=sn[sn.length-1];const ref=sn.slice().reverse().find(s=>s.u<=L.u-15)||sn[0];if(ref===now)return null;
-  const d=(k,t)=>(now[t][k]||0)-(ref[t][k]||0);const du=Math.max(1,L.u-ref.u);return{du:Math.round(du),h:{xg:d('xg','h'),shots:d('shots','h'),sot:d('sot','h'),cor:d('cor','h')},a:{xg:d('xg','a'),shots:d('shots','a'),sot:d('sot','a'),cor:d('cor','a')}}}
-function cornerRule(r){const L=A.live;if(r.mk!=='COR'||!L||r.line==null)return null;const w=win15();if(!w||w.du<8)return null;const now=L.corNow.h+L.corNow.a;const remMin=Math.max(1,(96-L.u)*0.98);
-  const pace10=(w.h.cor+w.a.cor)/w.du*10;if(r.sel==='O'){const need=Math.floor(r.line)+1-now;if(need<=0)return null;const req=need/remMin*10;if(pace10<req)return 'Butuh '+need+' corner dalam ±'+Math.round(remMin)+' menit (≥'+req.toFixed(2)+'/10 menit), pace '+w.du+' menit terakhir hanya '+pace10.toFixed(2)+'/10 menit.'}
-  else{const room=Math.floor(r.line)-now;const exp=pace10*remMin/10;if(exp>room+0.5)return 'Pace '+w.du+' menit terakhir ('+pace10.toFixed(2)+'/10 menit) memproyeksikan '+exp.toFixed(1)+' corner lagi, sementara Under hanya memberi ruang '+room+'.'}return null}
-function liveStatus(){const g=A.guard;if(A.live&&A.live.fetchErr)return['WAIT','Data live terbaru gagal diambil — jangan pasang berdasarkan angka lama.'];if(g&&!g.ok)return['WAIT',g.why[0]];const hasOdds=A.odds.length||Object.keys(A.userOdds).length;if(!hasOdds)return['WAIT','Belum ada odds live — isi odds '+(myBookOn()?S.myBook:'bandar Anda')+' di kartu input cepat.'];
-  const rc=recsAll();if(rc.length){const r=rc[0];return['BET',r.label+' @ '+fmtOdd(r.odd)+' — EV +'+(r.ev*100).toFixed(1)+'%, peluang '+pct(r.W)+'.']}
-  return['AVOID','Tidak ada odds live yang di atas harga wajar (edge ≥ '+Math.max(S.minEdge,S.minEdgeLive)+'%).']}
-function momentumCard(){const L=A.live,w=win15();const sn=L.snaps||[];
-  let bar='',txt='<p class="xs mut">Momentum muncul setelah ±8 menit data (beberapa kali refresh).</p>';
-  if(w){const ph=w.h.xg*3+w.h.sot+w.h.shots*0.5+w.h.cor*0.3,pa=w.a.xg*3+w.a.sot+w.a.shots*0.5+w.a.cor*0.3,t=ph+pa||1;const sh=ph/t;
-    bar='<div class="row xs" style="justify-content:space-between;margin-top:6px"><span>'+esc(A.home)+' '+pct(sh)+'</span><span>'+esc(A.away)+' '+pct(1-sh)+'</span></div><div class="mom"><div style="width:'+sh*100+'%;background:var(--good)"></div><div style="width:'+(1-sh)*100+'%;background:#2d6f9e"></div></div>';
-    txt='<p class="sm">'+w.du+' menit terakhir — xG '+w.h.xg.toFixed(2)+' vs '+w.a.xg.toFixed(2)+', tembakan '+w.h.shots+' vs '+w.a.shots+', on target '+w.h.sot+' vs '+w.a.sot+', corner '+w.h.cor+' vs '+w.a.cor+'. '+(sh>0.68?esc(A.home)+' dominan':sh<0.32?esc(A.away)+' dominan':'Seimbang')+(Math.abs(sh-0.5)>0.18?' — sinyal tekanan, bukan jaminan gol.':'.')+'</p>'}
-  let spark='';if(sn.length>=3){const W=320,H=60;const mx=Math.max(1,...sn.map(s=>Math.max(s.h.xg||s.h.sot*0.3||0,s.a.xg||s.a.sot*0.3||0)));const X=u=>u/96*W,Y=v=>H-4-(v/mx)*(H-10);
-    const line=t=>sn.map(s=>X(s.u).toFixed(1)+','+Y(s[t].xg||s[t].sot*0.3||0).toFixed(1)).join(' ');
-    spark='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:60px;margin-top:6px" role="img" aria-label="Grafik xG kumulatif"><line x1="'+X(47)+'" y1="0" x2="'+X(47)+'" y2="'+H+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="var(--good)" stroke-width="2" points="'+line('h')+'"/><polyline fill="none" stroke="#5aa7e0" stroke-width="2" points="'+line('a')+'"/></svg><p class="xs mut">Grafik xG kumulatif (hijau '+esc(A.home)+', biru '+esc(A.away)+'; garis putus = turun minum)'+(sn.some(s=>s.h.xg)?'':' — xG tidak tersedia, memakai proksi on target')+'.</p>'}
-  return '<div class="card"><h2>Momentum 15 menit</h2>'+bar+txt+spark+'<p class="xs mut">Field tilt & possession di final third: DATA TIDAK TERSEDIA di API-Football — dipakai proksi tembakan, on target, corner, dan xG.</p></div>'}
 function htScenarios(){const L=A.live,m=A.m;if(!(L.status==='HT'||(L.u>=42&&L.u<=50)))return '';const d=L.score.h-L.score.a;let sc=[];
   const P=fn=>m.cells.reduce((a,c)=>a+(fn(c)?c.p:0),0);const row=(k)=>A.rowMap[k];
   const mk=(r)=>r?' Pasar terbaik: <b>'+esc(r.label)+'</b> — wajar '+fmtOdd(r.fair)+(r.odd?', odds '+fmtOdd(r.odd)+' (EV '+(r.ev>0?'+':'')+(r.ev*100).toFixed(1)+'%)':'')+'.':'';
@@ -1247,7 +1143,7 @@ function htScenarios(){const L=A.live,m=A.m;if(!(L.status==='HT'||(L.u>=42&&L.u<
     sc=[['Lanjut dominan',nm(ld)+' menambah keunggulan di babak 2',P(c=>lx(c)>tx(c)),row(key('AHL',ld,-0.5))],
         ['Comeback',nm(tr)+' minimal menyamakan skor',P(c=>tx(c)>=lx(c)+Math.abs(d)),row(key('DC',tr==='H'?'1X':'X2'))],
         ['Stalemate','Tidak ada gol lagi',P(c=>c.xr+c.yr===0),row(key('OU','U',L.score.h+L.score.a+0.5))]]}
-  else{const xh=obsXG(L.stats.h)||0,xa=obsXG(L.stats.a)||0;const dm=xh>=xa?'H':'A',ot=dm==='H'?'A':'H';
+  else{const xh=xgLive(L.stats.h).v||0,xa=xgLive(L.stats.a).v||0;const dm=xh>=xa?'H':'A',ot=dm==='H'?'A':'H';
     sc=[['Lanjut dominan',nm(dm)+' (xG babak 1 lebih tinggi) menang',P(c=>dm==='H'?c.h>c.a:c.a>c.h),row(key('DNB',dm))],
         ['Comeback',nm(ot)+' membalik tekanan dan menang',P(c=>ot==='H'?c.h>c.a:c.a>c.h),row(key('1X2',ot))],
         ['Stalemate','Berakhir seri',P(c=>c.h===c.a),row(key('OU','U',L.score.h+L.score.a+1.5))]]}
@@ -1285,7 +1181,7 @@ function walkForward(prev,cur){const all=[];[prev,cur].forEach((l,si)=>(l||[]).f
       const attH=sh(H.hf,H.hw,lgH)/lgH,defA=sh(Aw.aa,Aw.aw,lgH)/lgH,attA=sh(Aw.af,Aw.aw,lgA)/lgA,defH=sh(H.ha,H.hw,lgA)/lgA;
       const sl={lh:attH*defA*lgH,la:attA*defH*lgA};const b=np>30?(np*sxy-sx*sy)/(np*sxx-sx*sx):0.0045,a0=np>30?(sy-b*sx)/np:0.3;const sup=a0+(b>0?b:0.0045)*(rh-ra),tot=lgH+lgA;
       const el={lh:Math.max(0.2,(tot+sup)/2),la:Math.max(0.2,(tot-sup)/2)};const lh=(sl.lh+0.8*el.lh)/1.8,la=(sl.la+0.8*el.la)/1.8;
-      out.push({lh,la,gh,ga,res:gh>ga?'H':gh<ga?'A':'D',o:gh+ga>2?1:0,b:gh>0&&ga>0?1:0,date:f.fixture.date,lgH,lgA})}
+      out.push({id:f.fixture.id,lh,la,gh,ga,res:gh>ga?'H':gh<ga?'A':'D',o:gh+ga>2?1:0,b:gh>0&&ga>0?1:0,date:f.fixture.date,lgH,lgA})}
     // update
     [[H,'h',gh,ga],[Aw,'a',ga,gh]].forEach(([t,s,gf,gaa])=>{if(s==='h'){t.hf=t.hf*dec+gf;t.ha=t.ha*dec+gaa;t.hw=t.hw*dec+1}else{t.af=t.af*dec+gf;t.aa=t.aa*dec+gaa;t.aw=t.aw*dec+1}t.n++});
     nL++;lgH+=(gh-lgH)/Math.min(nL,300);lgA+=(ga-lgA)/Math.min(nL,300);
@@ -1331,6 +1227,328 @@ function renderBtSaved(){const el=$('#btSaved');if(!el)return;let keys=[];try{ke
   const list=keys.map(k=>({id:+k.slice(7),...LS.get(k,{})}));
   el.innerHTML=list.length?'<div class="card"><h2>Liga yang sudah dikalibrasi</h2><div class="scroll"><table><tr><th>Liga</th><th class="n">Laga</th><th class="n">Brier</th><th class="n">Faktor</th><th></th></tr>'+list.map(c=>'<tr><td>'+esc(c.name||c.id)+'<span class="bk xs mut"> musim '+esc(c.season)+'</span></td><td class="n">'+c.n+'</td><td class="n">'+(c.brier?c.brier.toFixed(3):'–')+'</td><td class="n">×'+c.ks+' / ×'+c.kt+'</td><td class="n"><button class="bCalDel" data-id="'+c.id+'" style="min-height:32px;font-size:12px">Hapus</button></td></tr>').join('')+'</table></div><p class="xs mut">Ulangi backtest tiap beberapa pekan supaya faktor mengikuti musim berjalan.</p></div>':'<p class="sm mut">Belum ada liga yang dikalibrasi.</p>'}
 
+/* ===================== LIVE v3 ===================== */
+/* Skala waktu: 45+2 (babak 1) + 45+6 (babak 2) = 98 menit efektif. Added time liga tidak tersedia di API → pakai rata-rata umum, ditampilkan sebagai perkiraan. */
+let ADD1=2,ADD2=6,HT_U=47,TOT=98;
+const WT=(a,b)=>0.85*(b-a)+0.15*(b*b-a*a)/TOT;
+function liveShare(a,b){a=clamp(a,0,TOT);b=clamp(b,0,TOT);return b<=a?0:WT(a,b)/WT(0,TOT)}
+function uFromStatus(st,el,ex){el=el||0;ex=ex||0;if(st==='1H')return Math.min(HT_U,el+(el>=45?ex:0));if(st==='HT')return HT_U;if(st==='2H')return Math.min(TOT,HT_U+Math.max(0,el-45)+(el>=90?ex:0));if(['ET','BT','P','FT','AET','PEN','SUSP','INT'].includes(st))return TOT;return 0}
+function uFromMinute(m){return m<=45?Math.min(m,HT_U):Math.min(TOT,HT_U+(m-45))}
+function uFromEvent(e){const el=(e.time&&e.time.elapsed)||0,ex=(e.time&&e.time.extra)||0;return el<=45?Math.min(HT_U,el+ex):Math.min(TOT,HT_U+(el-45)+ex)}
+/* xG live hirarkis: resmi API → estimasi tembakan (dalam kotak & on target diberi bobot terbesar) + penalti dari events */
+function xgLive(s,pens){if(!s)return{v:null,kind:null};if(s.xg!=null)return{v:s.xg,kind:'resmi'};
+  const sh=s.shots,sot=s.sot||0;let ib=s.inbox,ob=s.outbox;if(ib==null&&ob==null&&sh==null&&s.sot==null)return{v:null,kind:null};
+  if(ib==null)ib=sh!=null?sh*0.58:sot*1.4;if(ob==null)ob=sh!=null?Math.max(0,sh-ib):0;
+  const sotIn=Math.min(sot,ib*0.6),sotOut=Math.max(0,sot-sotIn);
+  const bc=proxyBigChances({shots:sh!=null?sh:ib+ob,sot,inbox:ib});
+  let v=0.05*Math.max(0,ib-sotIn)+0.12*sotIn+0.025*Math.max(0,ob-sotOut)+0.05*sotOut+0.08*bc;if(pens)v+=pens*(0.76-0.20);
+  return{v,kind:'estimasi'}}
+const xgConf=u=>u<25?'Rendah':u<=60?'Sedang':'Tinggi';
+/* inti model live — fungsi murni, dipakai live, backtest live, dan uji skenario */
+function liveCore(I){const rem=liveShare(I.u,TOT),e=1-rem;const perf={h:1,a:1},pw={h:0,a:0};
+  ['h','a'].forEach(s=>{const x=I.xg&&I.xg[s];const lp=s==='h'?I.prior.lh:I.prior.la;if(x&&x.v!=null&&I.u>=8&&lp>0){const k=x.kind==='resmi'?0.4:0.6;pw[s]=e/(e+k);perf[s]=clamp(((k*lp+x.v)/(k+e))/lp,0.6,1.6)}});
+  const red={h:1,a:1},rnote=[];(I.reds||[]).forEach(rc=>{const own=rc.side,opp=own==='h'?'a':'h';const d=own==='h'?I.score.h-I.score.a:I.score.a-I.score.h;
+    const [o,p]=d>0?[0.65,1.35]:d<0?[0.80,1.30]:[0.72,1.28];const since=Math.max(0,I.u-rc.u);const damp=1-0.5*clamp(since/25,0,1);
+    red[own]*=1+(o-1)*damp;red[opp]*=1+(p-1)*damp;rnote.push({side:own,min:rc.min,state:d>0?'unggul':d<0?'tertinggal':'imbang',own:1+(o-1)*damp,opp:1+(p-1)*damp})});
+  const sub=I.subs||{h:1,a:1},mom=I.mom||{h:1,a:1},adj=I.adj||{h:0,a:0};
+  const lh=I.prior.lh*rem*perf.h*red.h*(sub.h||1)*(mom.h||1)*(1+(adj.h||0)/100),la=I.prior.la*rem*perf.a*red.a*(sub.a||1)*(mom.a||1)*(1+(adj.a||0)/100);
+  return{lh:Math.max(0.001,lh),la:Math.max(0.001,la),f:{rem,e,perf,pw,red,rnote,sub,mom}}}
+function liveProbs(lh,la,sc){const P=pois(lh,13),Q=pois(la,13);let H=0,D=0,Aw=0;for(let i=0;i<13;i++)for(let j=0;j<13;j++){const q=P[i]*Q[j];const h=sc.h+i,a=sc.a+j;if(h>a)H+=q;else if(h<a)Aw+=q;else D+=q}
+  const t=H+D+Aw;return{H:H/t,D:D/t,A:Aw/t,more:1-Math.exp(-(lh+la))}}
+function momMult(share){const d=clamp((share-0.5)*0.24,-0.12,0.12);return{h:1+d,a:1-d}}
+/* momentum: satu definisi, EWMA jendela 15 menit + 5 menit (lonjakan), sekaligus menyimpan snapshot */
+function momentumLive(){const L=A.live;const k='ab_live_'+(A.fid||'man');let arr=LS.get(k,[]);if(arr.length&&arr[arr.length-1].u>L.u+3)arr=[];
+  const pr=(s,p)=>({shots:s.shots||0,sot:s.sot||0,cor:s.cor||0,xg:xgLive(s,p).v||0,bc:proxyBigChances(s),da:proxyDangerousAttacks(s)});
+  const last=arr[arr.length-1];const snap={t:Date.now(),u:L.u,h:pr(L.stats.h,L.pens&&L.pens.h),a:pr(L.stats.a,L.pens&&L.pens.a),sc:{...L.score}};
+  if(!last||last.u!==L.u||Date.now()-last.t>25000)arr.push(snap);else{snap.p=last.p;arr[arr.length-1]=snap}
+  arr=arr.slice(-200);LS.set(k,arr);L.snaps=arr;
+  const win=W=>{const pairs=[];for(let i=1;i<arr.length;i++)if(arr[i].u>L.u-W-0.01)pairs.push([arr[i-1],arr[i]]);if(!pairs.length)return null;
+    const first=Math.max(pairs[0][0].u,L.u-W);const du=L.u-first;if(du<1)return null;const raw={h:{xg:0,shots:0,sot:0,cor:0,bc:0,da:0},a:{xg:0,shots:0,sot:0,cor:0,bc:0,da:0}};let ph=0,pa=0;
+    pairs.forEach(([a,b])=>{const mid=(a.u+b.u)/2,w=Math.exp(-(L.u-mid)/(W/2));['h','a'].forEach(t=>{const d={};['xg','shots','sot','cor','bc','da'].forEach(x=>{d[x]=Math.max(0,(b[t][x]||0)-(a[t][x]||0));raw[t][x]+=d[x]});
+      const sc=3*d.xg+1.5*d.sot+0.5*d.shots+0.3*d.cor+0.8*d.bc+0.5*d.da;if(t==='h')ph+=w*sc;else pa+=w*sc})});
+    const share=ph+pa>0?ph/(ph+pa):0.5;return{du:Math.round(du),raw,ph,pa,share}};
+  const w15=win(15),w5=win(5),w10=win(10);let mult={h:1,a:1},label='Belum cukup data';
+  if(w15&&w15.du>=8){mult=momMult(w15.share);label=w15.share>0.62?A.home+' dominan / '+A.away+' tertekan':w15.share<0.38?A.away+' dominan / '+A.home+' tertekan':'Seimbang'}
+  const surge=w5&&w15&&w5.du>=4&&Math.abs(w5.share-0.5)>0.3&&Math.abs(w5.share-w15.share)>0.15?(w5.share>0.5?A.home:A.away):null;
+  L.tilt=proxyFieldTilt(L.stats.h,L.stats.a);L.mom2={w15,w5,mult,label,surge,c10:w10?{h:w10.raw.h.cor,a:w10.raw.a.cor,du:w10.du}:null}}
+function probSnap(){const L=A.live;if(!L.snaps||!L.snaps.length)return;const h=R1('1X2','H'),d=R1('1X2','D'),a=R1('1X2','A');if(!h)return;L.snaps[L.snaps.length-1].p={H:h.W,D:d.W,A:a.W};LS.set('ab_live_'+(A.fid||'man'),L.snaps)}
+/* pergantian pemain: posisi pemain keluar vs masuk dari lineup → ±5–15% */
+function subsEffect(){const L=A.live,lu=A.data.lu||[];const res={h:1,a:1,notes:[]};if(!lu.length)return res;const posOf={},onP={};const rank={G:0,D:1,M:2,F:3};
+  lu.forEach(t=>{(t.startXI||[]).forEach(p=>{posOf[p.player.id]=p.player.pos;onP[p.player.id]=true});(t.substitutes||[]).forEach(p=>{posOf[p.player.id]=p.player.pos})});
+  (L.events||[]).filter(e=>e.type==='subst').sort((x,y)=>uFromEvent(x)-uFromEvent(y)).forEach(e=>{const side=e.team&&e.team.id===A.hid?'h':'a',opp=side==='h'?'a':'h';
+    let out=e.player&&e.player.id,inn=e.assist&&e.assist.id,on=e.player&&e.player.name,inm=e.assist&&e.assist.name;if(!onP[out]&&onP[inn]){[out,inn]=[inn,out];[on,inm]=[inm,on]}onP[out]=false;onP[inn]=true;
+    const po=posOf[out],pi=posOf[inn];if(po==null||pi==null||rank[po]==null||rank[pi]==null)return;const d=rank[pi]-rank[po];if(!d)return;
+    if(d>0){res[side]*=1+0.06*d;res[opp]*=1+0.03*d}else{res[side]*=1-0.06*-d;res[opp]*=1-0.02*-d}
+    res.notes.push(((e.time&&e.time.elapsed)||'')+"' "+(side==='h'?A.home:A.away)+': '+on+' ('+po+') → '+inm+' ('+pi+'), '+(d>0?'lebih menyerang':'lebih bertahan'))});
+  res.h=clamp(res.h,0.85,1.15);res.a=clamp(res.a,0.85,1.15);return res}
+/* prior pra-laga lengkap (sama dengan analisis pra-laga) */
+function priorFrom(P){const parts=Object.keys(P.src||{});const complete=!!((P.src.stat||P.src.elo)&&(P.src.form||P.src.xg));
+  return{v:2,ts:Date.now(),complete,lh:P.m.lh,la:P.m.la,cor:P.cor||null,card:P.card||null,parts,cal:!!P.cal,src:'pra-laga: '+parts.join(' + ')+(P.cal?' + kalibrasi':'')}}
+async function getLivePrior(f){const id=f.fixture.id;const c=LS.get('ab_pre_'+id);if(c&&c.v===2&&c.complete&&Date.now()-(c.ts||0)<12*3600e3)return c;
+  const keep=A;try{await analyzeFixture(id,{silent:true,f});const pr=priorFrom(A);LS.set('ab_pre_'+id,pr);return pr}catch(e){return{v:2,complete:false,err:e.message,parts:[]}}finally{A=keep}}
+/* bobot pasar dinamis: 0 jika odds > 90 dtk / skor odds beda; ≤0.25 jika sisa < 15 menit; selain itu ≤0.35 */
+function dynW(){const L=A.live;const age=A.oddsAgeMin;const mm=A.liveOddsMeta&&A.liveOddsMeta.scoreMismatch&&!A.oaLiveFresh;
+  if(age==null||age>90||mm)return{w:0,why:age==null?'umur odds tidak diketahui':age>90?'odds > 90 dtk':'skor di odds beda'};const rm=remMinutes(L).mid;const cap=rm<15?0.25:0.35;return{w:Math.min(cap,S.wLive),why:rm<15?'sisa < 15 menit, maks 25%':'maks 35%'}}
+function liveLam(){const L=A.live;const pr=L.pre&&L.pre.lh?L.pre:{lh:1.35,la:1.10};
+  const xg={h:xgLive(L.stats.h,L.pens&&L.pens.h),a:xgLive(L.stats.a,L.pens&&L.pens.a)};L.xgl=xg;const subs=subsEffect();L.subsInfo=subs;
+  const core=liveCore({prior:pr,u:L.u,score:L.score,xg,reds:L.reds||[],subs,mom:(L.mom2&&L.mom2.mult)||{h:1,a:1},adj:A.adj});L.f=core.f;
+  const base={lh:core.lh,la:core.la};A.src={live:{...base}};let out=base;const x=A.cons['1X2|'];const dw=dynW();L.wNow=dw;
+  if(x&&core.f.rem>0.01){const ou=mainOU(A.cons);const fm=fitLive(x.fair,ou?ou.l:null,ou?ou.v.fair.O:null,L.score);A.src.market={lh:fm.lh,la:fm.la,src:x.src};if(dw.w>0)out={lh:(1-dw.w)*base.lh+dw.w*fm.lh,la:(1-dw.w)*base.la+dw.w*fm.la}}
+  return{lh:Math.max(0.001,out.lh),la:Math.max(0.001,out.la),base}}
+function buildLive(lam){const L=A.live;const u=L.u,tot=Math.max(1e-9,liveShare(u,TOT));const in1=u<HT_U;const f1=in1?liveShare(u,HT_U)/tot:0;
+  const N=8,H1=pois(lam.lh*f1,N),A1=pois(lam.la*f1,N),H2=pois(lam.lh*(1-f1),N),A2=pois(lam.la*(1-f1),N);
+  const ht=L.ht||{h:L.score.h,a:L.score.a};const cells=[];let s=0;
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const pij=H1[i]*A1[j];if(pij<1e-11)continue;for(let k=0;k<N;k++)for(let l=0;l<N;l++){const p=pij*H2[k]*A2[l];if(p<1e-12)continue;
+    let h1,a1,h2,a2;if(in1){h1=L.score.h+i;a1=L.score.a+j;h2=k;a2=l}else{h1=ht.h;a1=ht.a;h2=L.score.h-ht.h+k;a2=L.score.a-ht.a+l}
+    cells.push({h1,a1,h2,a2,h:h1+h2,a:a1+a2,xr:i+k,yr:j+l,p});s+=p}}
+  cells.forEach(c=>c.p/=s);return{lh:lam.lh,la:lam.la,Lh:lam.lh,La:lam.la,u,in1,cells,live:true}}
+/* corner live: prior dari deepStats (8 laga), update pace aktual + pace 10' (40%) + game state + kartu merah */
+function liveSidebetMu(){const L=A.live;const rm=remMinutes(L).mid,el=Math.max(1,L.u),done=clamp(L.u/TOT,0,1);const pc=L.preCor||null,pk=L.preCard??null;const now=L.corNow;const c10=L.mom2&&L.mom2.c10;
+  const wl=clamp(done*0.9,0,0.75);let rh=null,ra=null;const lg=L.added&&L.added.corH!=null?{h:L.added.corH,a:L.added.corA,n:L.added.nc}:null;const pc0=pc;
+  if(pc&&lg)pc={h:(8*pc.h+4*lg.h)/12,a:(8*pc.a+4*lg.a)/12};else if(!pc&&lg)pc={h:lg.h,a:lg.a};
+  if(pc){rh=pc.h;ra=pc.a;if(L.u>=5){rh=(1-wl)*rh+wl*(now.h/el*90);ra=(1-wl)*ra+wl*(now.a/el*90)}}else if(L.u>=20){rh=now.h/el*90;ra=now.a/el*90}
+  let used10=false;if(rh!=null&&c10&&c10.du>=7){rh=0.6*rh+0.4*(c10.h/c10.du*90);ra=0.6*ra+0.4*(c10.a/c10.du*90);used10=true}
+  const d=L.score.h-L.score.a,mn=L.elapsed||0,gs={h:1,a:1},gn=[];
+  if(mn>=60&&d===-1){gs.h*=1.15;gn.push(A.home+' tertinggal 1 gol setelah menit 60: +15%')}if(mn>=60&&d===1){gs.a*=1.15;gn.push(A.away+' tertinggal 1 gol setelah menit 60: +15%')}
+  if(d>=2){gs.h*=0.9;gn.push(A.home+' unggul 2+: −10%')}if(d<=-2){gs.a*=0.9;gn.push(A.away+' unggul 2+: −10%')}
+  if(L.red.a){gs.h*=Math.pow(1.1,L.red.a);gn.push(A.home+' (lawan 10 orang): +10%')}if(L.red.h){gs.a*=Math.pow(1.1,L.red.h);gn.push(A.away+' (lawan 10 orang): +10%')}
+  if(rh==null){A.cor=null;L.corPace={noPrior:true,rm}}else{A.cor={h:rh*gs.h*rm/90,a:ra*gs.a*rm/90};L.corPace={h:rh,a:ra,wl,c10,used10,gs,gn,rm,prior:!!pc0,pcTeam:pc0,pcLg:lg,pcUsed:pc,paceAct:L.u>=5?(now.h+now.a)/el*10:null}}
+  if(pk!=null||L.u>=25){const kr=pk!=null?(L.u>=5?(1-wl)*pk+wl*(L.cardNow/el*90):pk):L.cardNow/el*90;A.card=kr*rm/90*(Math.abs(d)<=1&&mn>60?1.1:1)}else A.card=null}
+function cornerAvoid(o){if(o.sel==='O'){const need=Math.floor(o.line)+1-o.now;if(need<=0)return null;const req=need/o.remMin*10;if(o.pace10<req)return 'Butuh '+need+' corner dalam ±'+Math.round(o.remMin)+' menit (pace perlu '+req.toFixed(2)+'/10 menit), pace 10 menit terakhir hanya '+o.pace10.toFixed(2)+'/10 menit.'}
+  else{const room=Math.floor(o.line)-o.now;const exp=o.pace10*o.remMin/10;if(exp>room+0.5)return 'Pace 10 menit terakhir ('+o.pace10.toFixed(2)+'/10 menit) memproyeksikan '+exp.toFixed(1)+' corner lagi, ruang Under hanya '+room+'.'}return null}
+function cornerRule(r){const L=A.live;if(r.mk!=='COR'||!L||r.line==null)return null;const c=L.mom2&&L.mom2.c10;if(!c||c.du<7)return null;
+  return cornerAvoid({sel:r.sel,line:r.line,now:L.corNow.h+L.corNow.a,remMin:Math.max(1,remMinutes(L).mid),pace10:(c.h+c.a)/c.du*10})}
+/* pengaman */
+const oddsAgeVerdict=age=>age==null?'WAIT':age>120?'WAIT':'OK';
+function userOddsAge(){const ts=Object.values(A.userOddsAt||{});return ts.length?(Date.now()-Math.max(...ts))/1000:null}
+function liveGuard(){const L=A.live,g={ok:true,why:[],freeze:false};if(!L)return g;
+  if(!L.priorOk){g.ok=false;g.why.push('DATA PRIOR TIDAK LENGKAP'+(L.pre&&L.pre.parts&&L.pre.parts.length?' (tersedia: '+L.pre.parts.join(', ')+')':L.pre&&L.pre.err?' ('+L.pre.err+')':'')+' — rekomendasi dikunci.')}
+  if(L.freezeUntil&&Date.now()<L.freezeUntil){g.ok=false;g.freeze=true;g.why.push('Freeze 3 menit setelah '+(L.freezeWhy||'kejadian penting')+'.')}
+  if(remMinutes(L).mid<3&&L.status!=='HT'){g.ok=false;g.why.push('Menit akhir — odds terlalu cepat berubah.')}
+  const ua=userOddsAge();const apiOk=A.odds.length&&oddsAgeVerdict(A.oddsAgeMin)==='OK';const userOk=ua!=null&&ua<=180;
+  if(A.odds.length&&!apiOk&&!userOk){g.ok=false;g.why.push('Umur odds '+(A.oddsAgeMin==null?'tidak diketahui':Math.round(A.oddsAgeMin)+' dtk')+' (> 120 dtk) — odds basi.')}
+  if(!A.odds.length&&ua!=null&&ua>180){g.ok=false;g.why.push('Odds yang Anda ketik sudah '+Math.round(ua/60)+' menit — perbarui dulu.')}
+  const o=A.liveOddsMeta;if(o&&!A.oaLiveFresh&&A.odds.some(x=>x.src==='LIVE')){if(o.el!=null&&L.elapsed!=null&&L.elapsed-o.el>=3){g.ok=false;g.why.push('Odds live tertinggal '+(L.elapsed-o.el)+' menit dari jalannya laga.')}if(o.scoreMismatch){g.ok=false;g.why.push('Skor di data odds berbeda dengan skor laga.')}}
+  return g}
+function liveStatus(){const L=A.live,g=A.guard;if(L&&L.fetchErr)return['WAIT','Data live terbaru gagal diambil — jangan pasang berdasarkan angka lama.'];
+  if(L&&!L.priorOk)return['WAIT',g&&g.why[0]||'DATA PRIOR TIDAK LENGKAP'];if(g&&g.freeze)return['FREEZE',g.why.find(w=>w.startsWith('Freeze'))];if(g&&!g.ok)return['WAIT',g.why[0]];
+  const hasOdds=A.odds.length||Object.keys(A.userOdds).length;if(!hasOdds)return['WAIT','Belum ada odds live — isi odds '+(myBookOn()?S.myBook:'bandar Anda')+' di kartu input cepat.'];
+  const rc=recsAll();if(rc.length){const r=rc[0];return['BET',r.label+' @ '+fmtOdd(r.odd)+' — EV +'+(r.ev*100).toFixed(1)+'%, peluang '+pct(r.W)+'.']}
+  return['AVOID','Tidak ada odds live yang di atas harga wajar (edge ≥ '+Math.max(S.minEdge,S.minEdgeLive)+'%).']}
+/* kalibrasi live (Platt) dari backtest live */
+const sig=x=>1/(1+Math.exp(-x)),logit=p=>Math.log(clamp(p,1e-4,1-1e-4)/(1-clamp(p,1e-4,1-1e-4)));
+function fitPlatt(pairs){let a=1,b=0;for(let it=0;it<400;it++){let ga=0,gb=0;pairs.forEach(([p,y])=>{const z=logit(p),q=sig(a*z+b);ga+=(q-y)*z;gb+=q-y});a-=0.5*ga/pairs.length;b-=0.5*gb/pairs.length}return{a:clamp(a,0.5,2),b:clamp(b,-2,2)}}
+function applyLiveCal(){const c=LS.get('ab_livecal_'+A.leagueId,null);A.live.cal=c;if(!c||c.cls==='terkalibrasi'||(c.n||0)<50)return;
+  const xs=['H','D','A'].map(s=>A.rowMap[key('1X2',s)]).filter(Boolean);if(xs.length===3){const q=xs.map(r=>sig(c.a*logit(r.W)+c.b));const t=q.reduce((x,y)=>x+y,0);xs.forEach((r,i)=>{r.W=q[i]/t;r.L=1-r.W;r.fair=1/r.W})}
+  const g=A.live.score.h+A.live.score.a+0.5;const o=A.rowMap[key('OU','O',g)],u=A.rowMap[key('OU','U',g)];if(o&&u&&c.ao!=null){o.W=sig(c.ao*logit(o.W)+c.bo);o.L=1-o.W;o.fair=1/o.W;u.W=o.L;u.L=o.W;u.fair=1/u.W}}
+/* event & odds */
+function sigEvents(ev){const imp=(ev||[]).filter(e=>e.type==='Goal'||(e.type==='Card'&&/red|second yellow/i.test(e.detail||'')));if(!imp.length)return{n:0,lastU:null,txt:''};
+  const l=imp.slice().sort((x,y)=>uFromEvent(x)-uFromEvent(y)).pop();return{n:imp.length,lastU:uFromEvent(l),txt:(l.type==='Goal'?(/missed/i.test(l.detail||'')?'penalti gagal':/penalty/i.test(l.detail||'')?'gol penalti':'gol'):'kartu merah')+' menit '+((l.time&&l.time.elapsed)||'')+' ('+((l.team&&l.team.name)||'')+')'}}
+function parseLiveFixture(f){const st=f.fixture.status;const L=A.live;L.status=st.short;L.elapsed=st.elapsed;L.u=uFromStatus(st.short,st.elapsed,st.extra);
+  L.score={h:f.goals.home||0,a:f.goals.away||0};const hs=f.score&&f.score.halftime;L.ht=hs&&hs.home!=null?{h:hs.home,a:hs.away}:null;
+  const ev=f.events||[];L.events=ev;L.red={h:0,a:0};L.reds=[];L.cardNow=0;L.pens={h:0,a:0};
+  ev.forEach(e=>{const side=e.team&&e.team.id===A.hid?'h':'a';if(e.type==='Card'){L.cardNow++;if(/red|second yellow/i.test(e.detail||'')){L.red[side]++;L.reds.push({side,u:uFromEvent(e),min:(e.time&&e.time.elapsed)||0})}}
+    if(e.type==='Goal'&&/penalty/i.test(e.detail||''))L.pens[side]++});
+  const g=(arr,n)=>{const s=(arr||[]).find(x=>x.type===n);return s&&s.value!=null?num(String(s.value).replace('%','')):null};
+  const st2=tid=>{const t=(f.statistics||[]).find(x=>x.team.id===tid);const a=t&&t.statistics;return a?{shots:g(a,'Total Shots'),sot:g(a,'Shots on Goal'),cor:g(a,'Corner Kicks'),pos:g(a,'Ball Possession'),xg:g(a,'expected_goals'),inbox:g(a,'Shots insidebox'),outbox:g(a,'Shots outsidebox'),blocked:g(a,'Blocked Shots')}:{}};
+  L.stats={h:st2(A.hid),a:st2(A.aid)};L.corNow={h:L.stats.h.cor||0,a:L.stats.a.cor||0};
+  if(f.lineups&&f.lineups.length)A.data.lu=f.lineups}
+async function liveAnalyze(id){const f=LFX.find(x=>x.fixture.id===id);if(!f)return;const lg=f.league;
+  const me=newA({home:f.teams.home.name,away:f.teams.away.name,hid:f.teams.home.id,aid:f.teams.away.id,fid:id,leagueId:lg.id,leagueName:lg.name,country:lg.country,season:lg.season,date:f.fixture.date,
+    live:{u:0,score:{h:0,a:0},red:{h:0,a:0},reds:[],pens:{h:0,a:0},stats:{h:{},a:{}},corNow:{h:0,a:0},cardNow:0,events:[],pre:null,priorOk:false}});A=me;me.userOddsAt={};
+  show('ana');setStatus('<span class="spin"></span> menyiapkan prior pra-laga lengkap (sekali per laga)…');parseLiveFixture(f);renderScore();
+  const pr=await getLivePrior(f);A=me;try{const ad=await computeAddedTimeByLeague(lg.id,lg.season);me.live.added=ad;applyAdded(ad)}catch(e){me.live.added=addedSummary([],[]);applyAdded(null)}A=me;me.live.pre=pr;me.live.priorOk=!!(pr&&pr.complete&&pr.lh);if(pr&&pr.cor)me.live.preCor=pr.cor;if(pr&&pr.card!=null)me.live.preCard=pr.card;
+  await liveRefresh()}
+let liveBusy=false;
+async function liveRefresh(){if(!A||!A.live||!A.fid||liveBusy)return;liveBusy=true;const me=A;try{
+  const L0=A.live;L0.cycle=(L0.cycle||0)+1;const wantOdds=!L0.oddsStale||L0.cycle%3===0;L0.oddsPolled=wantOdds;
+  const e0=A.errors.length;const tasks={fx:()=>afGet('fixtures',{id:A.fid},0.2)};if(wantOdds)tasks.od=()=>afGet('odds/live',{fixture:A.fid},0.2);const r=await pool(tasks,2);if(A!==me)return;
+  const errs=A.errors.slice(e0);A.live.fetchErr=errs.find(x=>x.startsWith('fx:'))||null;A.live.oddsErr=errs.find(x=>x.startsWith('od:'))||null;
+  const f0=r.fx&&r.fx.response&&r.fx.response[0];const L=A.live;
+  if(f0){parseLiveFixture(f0);L.statsAvail=!!(f0.statistics&&f0.statistics.length);L.upd=Date.now();
+    const sg=JSON.stringify(L.stats);if(sg!==L.sig){L.sig=sg;L.sigAt=Date.now();L.sigMin=L.elapsed}
+    const es=sigEvents(L.events);if(L.evSig&&es.n>L.evSig.n){L.freezeUntil=Date.now()+180000;L.freezeWhy=es.txt;if(S.autoLive)setTimeout(()=>{if(A===me)scheduleNext()},0)}
+    else if(!L.evSig&&es.lastU!=null&&L.u-es.lastU<3&&L.status!=='HT'){L.freezeUntil=Date.now()+(3-(L.u-es.lastU))*60000;L.freezeWhy=es.txt}L.evSig=es}
+  else if(!L.fetchErr)L.fetchErr='Laga tidak ditemukan di API.';
+  if(wantOdds){A.odds=normLive(r.od);A.oaLiveFresh=false;
+  if(S.oaKey){try{const oa=await fetchOddsApiLive();if(oa.length){A.oaLiveFresh=true;A.odds=A.odds.concat(oa)}}catch(e){A.oaLiveNote='gagal: '+e.message}}A.oddsRaw=A.odds.slice()}else A.odds=(A.oddsRaw||[]).slice();
+  const now=Date.now();const before=A.odds.length;A.odds=A.odds.filter(o=>o.ts==null||now-o.ts<=90000);A.oddsDropped=before-A.odds.length;
+  const ages=A.odds.filter(o=>o.ts!=null).map(o=>(now-o.ts)/1000);A.oddsAgeMin=ages.length?Math.min(...ages):null;L.oddsStale=!!((A.oddsRaw||[]).length)&&(A.oddsAgeMin==null||A.oddsAgeMin>120);
+  A.cons=consensus(A.odds);momentumLive();liveSidebetMu();A.guard=liveGuard();compute();probSnap();
+  const t=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});setStatus('Update '+t+' · '+(A.odds.length?A.odds.length+' odds live':'tanpa odds live')+(A.oddsDropped?' ('+A.oddsDropped+' basi dibuang)':'')+(S.oaKey?' · The Odds API: '+esc(A.oaLiveNote||'-'):''));renderAll();
+  if(['FT','AET','PEN'].includes(L.status))stopLive()}finally{liveBusy=false}}
+/* ---------- UI live ---------- */
+function ageTag(sec){if(sec==null)return '<span class="tag b">umur odds ?</span>';const c=sec<60?'g':sec<=120?'w':'b';return '<span class="tag '+c+'">umur odds '+Math.round(sec)+' dtk</span>'}
+function oddAgeOf(r){if(r.oddSrc==='Odds Anda'){const t=A.userOddsAt&&A.userOddsAt[r.k];return t?(Date.now()-t)/1000:null}const o=A.odds.find(x=>x.k===r.k&&x.book===r.oddSrc);return o&&o.ts?(Date.now()-o.ts)/1000:null}
+function indepP(r){if(!A.mInd)return null;const s=makeSel(r.mk,r.sel,r.line);if(!s)return null;return evalSel(s,A.mInd)[0]}
+function liveReason(r){const L=A.live,w=L.mom2&&L.mom2.w15;const t=sideOf(r);
+  if(r.mk==='COR'&&L.corPace&&L.corPace.c10)return 'Corner '+(L.corNow.h+L.corNow.a)+', pace 10 menit terakhir '+((L.corPace.c10.h+L.corPace.c10.a)/L.corPace.c10.du*10).toFixed(2)+'/10 menit, perkiraan sisa '+(A.cor.h+A.cor.a).toFixed(1)+'.';
+  if(w&&w.du>=8)return 'xG '+w.du+' menit terakhir '+w.raw.h.xg.toFixed(2)+' vs '+w.raw.a.xg.toFixed(2)+', on target '+w.raw.h.sot+' vs '+w.raw.a.sot+(t?' — '+(t==='H'?A.home:A.away)+(((t==='H')===(w.share>0.5))?' lebih menekan':' sedang ditekan'):'')+'.';
+  const x=L.xgl;return 'Sisa gol diperkirakan '+A.m.Lh.toFixed(2)+' : '+A.m.La.toFixed(2)+' dalam ±'+Math.round(remMinutes(L).mid)+' menit'+(x&&x.h.v!=null?'; xG laga '+x.h.v.toFixed(2)+' vs '+x.a.v.toFixed(2)+' ('+x.h.kind+')':'')+'.'}
+function liveTimeline(){const L=A.live;const ev=(L.events||[]).slice().sort((x,y)=>uFromEvent(x)-uFromEvent(y));const subN=(L.subsInfo&&L.subsInfo.notes)||[];
+  const items=ev.filter(e=>e.type==='Goal'||(e.type==='Card'&&/red|second yellow/i.test(e.detail||''))).map(e=>({u:uFromEvent(e),m:((e.time&&e.time.elapsed)||'')+(e.time&&e.time.extra?'+'+e.time.extra:''),t:e.type==='Goal'?(/missed/i.test(e.detail||'')?'Penalti gagal':/penalty/i.test(e.detail||'')?'GOL (penalti)':/own/i.test(e.detail||'')?'Gol bunuh diri':'GOL'):'Kartu merah',who:(e.player&&e.player.name)||'',team:(e.team&&e.team.name)||''}));
+  if(!items.length&&!subN.length)return '';
+  return '<div class="card"><h2>Live timeline</h2><table>'+items.map(i=>'<tr><td class="xs" style="width:44px">'+esc(i.m)+"'</td><td><b style=\"color:"+(i.t.startsWith('GOL')?'var(--good)':i.t==='Kartu merah'?'var(--bad)':'inherit')+'">'+esc(i.t)+'</b> — '+esc(i.who)+' <span class="xs mut">'+esc(i.team)+'</span></td></tr>').join('')+'</table>'+(subN.length?'<p class="xs" style="margin:6px 0 0"><b>Pergantian penting:</b><br>'+subN.map(esc).join('<br>')+'</p>':'')+'</div>'}
+function probChart(){const sn=(A.live.snaps||[]).filter(s=>s.p);if(sn.length<2)return '<p class="xs mut">Grafik peluang muncul setelah 2+ refresh.</p>';const W=320,H=90,X=u=>u/TOT*W,Y=p=>H-6-p*(H-12);
+  const ln=(k,c)=>'<polyline fill="none" stroke="'+c+'" stroke-width="2" points="'+sn.map(s=>X(s.u).toFixed(1)+','+Y(s.p[k]).toFixed(1)).join(' ')+'"/>';
+  return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:90px" role="img" aria-label="Grafik peluang 1X2 live"><line x1="'+X(HT_U)+'" y1="0" x2="'+X(HT_U)+'" y2="'+H+'" stroke="var(--line)" stroke-dasharray="3 3"/>'+ln('H','var(--good)')+ln('D','#9aa59f')+ln('A','#5aa7e0')+'</svg><p class="xs mut">Hijau '+esc(A.home)+', abu seri, biru '+esc(A.away)+'. Garis putus = turun minum.</p>'}
+function indepTable(){const L=A.live;const g=L.score.h+L.score.a+0.5;const ks=[['1X2','H',null],['1X2','D',null],['1X2','A',null],['NG','N',null],['OU','O',g]];
+  const rows=ks.map(([mk,s,l])=>{const r=A.rowMap[key(mk,s,l)];if(!r)return '';const pi=indepP(r);return '<tr><td>'+esc(r.label)+'</td><td class="n">'+(pi!=null?pct(pi,1):'–')+'</td><td class="n">'+(r.mp!=null?pct(r.mp,1):'–')+'</td><td class="n"><b>'+pct(r.W,1)+'</b></td></tr>'}).join('');
+  return '<div class="card"><h2>Model independen vs pasar</h2><div class="scroll"><table><tr><th>Pilihan</th><th class="n">Model independen</th><th class="n">Implied pasar</th><th class="n">Dipakai</th></tr>'+rows+'</table></div><p class="xs mut">Model independen = prior pra-laga + xG live + momentum + kartu merah + pergantian, tanpa odds. Bobot pasar saat ini <b>'+pct(L.wNow?L.wNow.w:0)+'</b> ('+esc(L.wNow?L.wNow.why:'-')+'). Pasar hanya dipakai sebagai pemeriksa dan untuk EV.'+(L.cal&&L.cal.cls!=='terkalibrasi'?' Kalibrasi live (Platt) aktif: model '+esc(L.cal.cls)+'.':'')+'</p></div>'}
+function momentumCard(){const L=A.live,M=L.mom2||{};const w=M.w15;let h='';
+  if(w&&w.du>=8){const sh=w.share;h='<div class="row xs" style="justify-content:space-between;margin-top:6px"><span>'+esc(A.home)+' '+pct(sh)+'</span><span>'+esc(A.away)+' '+pct(1-sh)+'</span></div><div class="mom"><div style="width:'+sh*100+'%;background:var(--good)"></div><div style="width:'+(1-sh)*100+'%;background:#2d6f9e"></div></div>'+
+    '<p class="sm"><b>'+esc(M.label)+'</b>'+(M.surge?' · lonjakan 5 menit terakhir: '+esc(M.surge):'')+'</p><p class="sm" style="margin-top:0">'+w.du+' menit terakhir — xG '+w.raw.h.xg.toFixed(2)+' vs '+w.raw.a.xg.toFixed(2)+', on target '+w.raw.h.sot+' vs '+w.raw.a.sot+', tembakan '+w.raw.h.shots+' vs '+w.raw.a.shots+', corner '+w.raw.h.cor+' vs '+w.raw.a.cor+'. Pengaruh ke λ: '+esc(A.home)+' ×'+M.mult.h.toFixed(2)+', '+esc(A.away)+' ×'+M.mult.a.toFixed(2)+' (maks ±12%).</p>'}
+  else h='<p class="xs mut">Momentum muncul setelah ±8 menit data (beberapa kali refresh).</p>';
+  return '<div class="card"><h2>Momentum 15 menit</h2>'+h+(L.tilt?'<p class="sm">Field Tilt (Proxy): '+esc(A.home)+' '+pct(L.tilt.h)+' · '+esc(A.away)+' '+pct(L.tilt.a)+(L.tilt.hasPos?'':' (tanpa data penguasaan bola)')+'</p>':'')+(w&&w.du>=8?'<p class="sm" style="margin-top:0">'+w.du+" menit terakhir · Dangerous Attacks (Proxy) "+w.raw.h.da.toFixed(1)+' vs '+w.raw.a.da.toFixed(1)+' · Big Chances (Proxy) '+w.raw.h.bc.toFixed(1)+' vs '+w.raw.a.bc.toFixed(1)+'</p>':'')+'<p class="xs mut">Skor momentum (EWMA) = 3×xG + 1,5×on target + 0,5×tembakan + 0,3×corner + 0,8×Big Chances (Proxy) + 0,5×Dangerous Attacks (Proxy). Proxy dihitung dari tembakan, tembakan dalam kotak, corner, dan penguasaan bola — bukan data resmi.</p></div>'}
+function liveCornerCard(){const L=A.live,cp=L.corPace;if(!cp)return '';if(cp.noPrior)return '<div class="card"><h2>Corner live</h2><p class="sm">Belum ada prior corner (tim maupun liga) dan laga belum menit 20 — perkiraan corner menunggu data.</p></div>';
+  const now=L.corNow.h+L.corNow.a,rem=A.cor.h+A.cor.a;const q=A.quick||{};const ln=num(q.cl)!=null?num(q.cl):Math.floor(now+rem)+0.5;const need=Math.floor(ln)+1-now;const rm=Math.max(1,cp.rm);const req=need>0?need/rm*10:0;
+  const p10=cp.c10&&cp.c10.du>=7?(cp.c10.h+cp.c10.a)/cp.c10.du*10:null;const o=R1('COR','O',ln);const why=o&&cornerRule(o);
+  return '<div class="card"><h2>Corner live</h2><div class="kpis"><div class="kpi"><b>'+L.corNow.h+' - '+L.corNow.a+'</b><span>Corner sekarang</span></div><div class="kpi"><b>'+(p10!=null?p10.toFixed(2):'–')+'</b><span>Pace /10 menit (10 menit terakhir)</span></div><div class="kpi"><b>'+rem.toFixed(1)+'</b><span>Sisa corner prediksi</span></div><div class="kpi"><b>'+(need>0?need:0)+' · '+req.toFixed(2)+'</b><span>Butuh untuk Over '+ln+' · pace perlu /10\'</span></div></div>'+
+    (why?'<div class="note err"><b>AVOID Over '+ln+':</b> '+esc(why)+'</div>':'')+
+    '<table style="margin-top:8px"><tr><td>Prior corner tim ini (8 laga, kandang ×1,05 / tandang ×0,95)</td><td class="n">'+(cp.pcTeam?cp.pcTeam.h.toFixed(1)+' : '+cp.pcTeam.a.toFixed(1):'–')+'</td></tr><tr><td>Prior liga ('+(cp.pcLg?cp.pcLg.n+' laga':'belum ada')+')</td><td class="n">'+(cp.pcLg?cp.pcLg.h.toFixed(1)+' : '+cp.pcLg.a.toFixed(1):'–')+'</td></tr><tr><td>Prior dipakai (tim 2/3 + liga 1/3)</td><td class="n">'+(cp.pcUsed?cp.pcUsed.h.toFixed(1)+' : '+cp.pcUsed.a.toFixed(1):'–')+'</td></tr><tr><td>Pace aktual laga ini /10 menit</td><td class="n">'+(cp.paceAct!=null?cp.paceAct.toFixed(2):'–')+'</td></tr><tr><td>Pace 10 menit terakhir /10 menit</td><td class="n">'+(p10!=null?p10.toFixed(2):'–')+'</td></tr></table>'+
+    '<p class="xs mut" style="margin-top:8px"> Bobot pace laga ini '+Math.round(cp.wl*100)+'%'+(cp.used10?', pace 10 menit terakhir 40%':'')+'. '+(cp.gn.length?esc(cp.gn.join('; '))+'. ':'')+esc(remText(L))+'.'+(o?' Over '+ln+': '+pct(o.W)+' (wajar '+fmtOdd(o.fair)+').':'')+'</p></div>'}
+function renderLiveSum(){const L=A.live,m=A.m;const h=R1('1X2','H'),d=R1('1X2','D'),a=R1('1X2','A'),nh=R1('NG','H'),nn=R1('NG','N'),na=R1('NG','A'),g10=R1('GN','Y',10);
+  const f=L.f||{};const x2=v=>'×'+(v||1).toFixed(2);const S2=L.stats,X=L.xgl||{};const rm=remMinutes(L);
+  const sv=(s,k,side)=>{if(k==='xgx'){const x=X[side];return x&&x.v!=null?x.v.toFixed(2)+' <span class="xs mut">('+x.kind+', conf. '+xgConf(L.u)+')</span>':'DATA TIDAK TERSEDIA'}return s&&s[k]!=null?s[k]:'–'};
+  const rc=recs();const ls=liveStatus();
+  const hl=(()=>{if(!A.fid)return '';const w=[];if(L.fetchErr)w.push('<b>Data live gagal diambil:</b> '+esc(L.fetchErr.replace(/^fx: /,''))+(/limit|quota|request/i.test(L.fetchErr)?' — kemungkinan kuota API habis atau terlalu banyak request per menit.':''));
+    if(L.statsAvail===false)w.push('API-Football <b>tidak menyediakan statistik live</b> untuk laga ini — tembakan, corner, xG kosong.');
+    if(L.sigAt&&L.statsAvail&&Date.now()-L.sigAt>240000&&L.elapsed-(L.sigMin||0)>=4)w.push('Statistik dari API belum berubah sejak menit '+L.sigMin+'.');
+    return '<div class="note'+(w.length?' err':'')+'" style="margin-top:10px">'+(w.length?w.join('<br>'):'Data live normal.')+' <span class="xs">Update: <b id="updAgo">–</b>'+(pollT?' · interval '+(L.pollS||getPollIntervalPeek())+' dtk'+(S.saver?' (hemat kuota)':'')+(L.oddsStale?' · odds basi: odds dicek tiap 3 siklus':''):' · <b>otomatis mati</b>')+' · request hari ini '+((LS.get('ab_cnt',{}).d===today())?LS.get('ab_cnt',{}).n:0)+' · estimasi sisa laga ±'+estRemainingReq()+' request'+' · '+ageTag(A.oddsAgeMin)+'</span><div class="row" style="margin-top:6px"><button id="lvNow2" style="min-height:36px;font-size:13px">Refresh sekarang</button></div></div>'})();
+  const st='<div class="status '+ls[0]+'"><b>'+ls[0]+(ls[0]==='FREEZE'?' <span id="frz"></span>':'')+'</b><span>'+esc(ls[1])+'</span></div>';
+  $('#tSum').innerHTML=hl+st+liveTimeline()+htScenarios()+
+  '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Live</h2><span class="tag a">'+esc(L.status==='HT'?'Turun minum':(L.elapsed||0)+"'")+(L.red.h||L.red.a?' · merah '+L.red.h+'-'+L.red.a:'')+'</span></div>'+
+  '<p class="xs mut" style="margin:4px 0 0">Peluang hasil akhir · '+esc(remText(L))+'</p><div class="bar"><div style="width:'+h.W*100+'%;background:var(--pitch2)">'+pct(h.W)+'</div><div style="width:'+d.W*100+'%;background:#7d8a83">'+pct(d.W)+'</div><div style="width:'+a.W*100+'%;background:#2d6f9e">'+pct(a.W)+'</div></div>'+
+  '<div class="row sm mut" style="justify-content:space-between"><span>'+esc(A.home)+' '+fmtOdd(h.fair)+'</span><span>Seri '+fmtOdd(d.fair)+'</span><span>'+esc(A.away)+' '+fmtOdd(a.fair)+'</span></div>'+probChart()+
+  '<p class="xs mut" style="margin:10px 0 0">Gol berikutnya</p><div class="bar" style="height:28px"><div style="width:'+nh.W*100+'%;background:var(--pitch2)">'+pct(nh.W)+'</div><div style="width:'+nn.W*100+'%;background:#7d8a83">'+pct(nn.W)+'</div><div style="width:'+na.W*100+'%;background:#2d6f9e">'+pct(na.W)+'</div></div>'+
+  '<div class="row xs mut" style="justify-content:space-between"><span>'+esc(A.home)+'</span><span>Tidak ada gol lagi</span><span>'+esc(A.away)+'</span></div>'+
+  '<div class="kpis" style="margin-top:12px"><div class="kpi"><b>'+(L.score.h+L.score.a+m.Lh+m.La).toFixed(2)+'</b><span>Perkiraan total gol akhir</span></div><div class="kpi"><b>'+(g10?pct(g10.W):'–')+'</b><span>Gol dalam 10 menit</span></div><div class="kpi"><b>'+m.Lh.toFixed(2)+' : '+m.La.toFixed(2)+'</b><span>Sisa gol (λ)</span></div><div class="kpi"><b>'+esc(fmtLine(fairLine(m,'AHL')).split(' ')[0])+'</b><span>Fair AH live home</span></div></div></div>'+
+  indepTable()+
+  '<div class="card"><h2>Bet live teratas</h2>'+(A.guard&&!A.guard.ok?'<div class="note err"><b>Rekomendasi ditahan.</b> '+esc(A.guard.why.join(' '))+'</div>':'')+(liveHidden()?'<p class="xs mut">'+liveHidden()+' pilihan disembunyikan (selisih model vs pasar terlalu besar, EV tidak wajar, atau aturan pace corner).</p>':'')+(rc.all?[...rc.main.slice(0,2),...rc.side.slice(0,3)].map(r=>recCard(r)).join(''):'<p class="sm mut">Belum ada value.</p>')+'</div>'+
+  momentumCard()+liveCornerCard()+liveQuickCard()+
+  '<div class="card"><h2>Statistik live</h2><div class="scroll"><table><tr><th></th><th class="n">'+esc(A.home.slice(0,12))+'</th><th class="n">'+esc(A.away.slice(0,12))+'</th></tr>'+
+  [['Tembakan','shots'],['On target','sot'],['Dalam kotak','inbox'],['Luar kotak','outbox'],['xG','xgx'],['Corner','cor'],['Penguasaan %','pos']].map(([n,k])=>'<tr><td>'+n+'</td><td class="n">'+sv(S2.h,k,'h')+'</td><td class="n">'+sv(S2.a,k,'a')+'</td></tr>').join('')+
+  '<tr><td>Dangerous Attacks (Proxy)</td><td class="n">'+proxyDangerousAttacks(S2.h).toFixed(1)+'</td><td class="n">'+proxyDangerousAttacks(S2.a).toFixed(1)+'</td></tr><tr><td>Big Chances (Proxy)</td><td class="n">'+proxyBigChances(S2.h).toFixed(1)+'</td><td class="n">'+proxyBigChances(S2.a).toFixed(1)+'</td></tr><tr><td>Field Tilt (Proxy)</td><td class="n">'+pct((L.tilt||proxyFieldTilt(S2.h,S2.a)).h)+'</td><td class="n">'+pct((L.tilt||proxyFieldTilt(S2.h,S2.a)).a)+'</td></tr>'+
+  '<tr><td>Kartu (total)</td><td class="n" colspan="2">'+L.cardNow+'</td></tr></table></div></div>'+
+  '<div class="card"><h2>Faktor model live</h2><div class="scroll"><table><tr><th>Faktor</th><th class="n">'+esc(A.home.slice(0,10))+'</th><th class="n">'+esc(A.away.slice(0,10))+'</th></tr>'+
+  '<tr><td>λ pra-laga <span class="xs mut">'+esc(L.pre&&L.pre.lh?L.pre.src:'TIDAK ADA')+'</span></td><td class="n">'+(L.pre&&L.pre.lh?L.pre.lh.toFixed(2):'–')+'</td><td class="n">'+(L.pre&&L.pre.lh?L.pre.la.toFixed(2):'–')+'</td></tr>'+
+  '<tr><td>Sisa intensitas gol</td><td class="n" colspan="2">'+pct(f.rem||0)+'</td></tr>'+
+  '<tr><td>Performa xG (bobot live '+pct(f.pw?f.pw.h:0)+')</td><td class="n">'+x2(f.perf&&f.perf.h)+'</td><td class="n">'+x2(f.perf&&f.perf.a)+'</td></tr>'+
+  '<tr><td>Kartu merah'+(f.rnote&&f.rnote.length?'<span class="xs mut"> '+f.rnote.map(r=>(r.side==='h'?A.home:A.away)+" "+r.min+"' saat "+r.state).map(esc).join('; ')+'</span>':'')+'</td><td class="n">'+x2(f.red&&f.red.h)+'</td><td class="n">'+x2(f.red&&f.red.a)+'</td></tr>'+
+  '<tr><td>Pergantian pemain</td><td class="n">'+x2(f.sub&&f.sub.h)+'</td><td class="n">'+x2(f.sub&&f.sub.a)+'</td></tr>'+
+  '<tr><td>Momentum (maks ±12%)</td><td class="n">'+x2(f.mom&&f.mom.h)+'</td><td class="n">'+x2(f.mom&&f.mom.a)+'</td></tr>'+
+  '<tr><td>Model independen → sisa λ</td><td class="n">'+A.src.live.lh.toFixed(2)+'</td><td class="n">'+A.src.live.la.toFixed(2)+'</td></tr>'+
+  (A.src.market?'<tr><td>Pasar → sisa λ (pemeriksa)</td><td class="n">'+A.src.market.lh.toFixed(2)+'</td><td class="n">'+A.src.market.la.toFixed(2)+'</td></tr>':'')+
+  '<tr><td><b>Dipakai</b></td><td class="n"><b>'+m.Lh.toFixed(2)+'</b></td><td class="n"><b>'+m.La.toFixed(2)+'</b></td></tr></table></div>'+
+  sl('wL','Bobot pasar live (maks)',Math.round(Math.min(S.wLive,0.35)*100),0,35,5,'%')+sl('aH','Penyesuaian '+A.home,A.adj.h,-40,40,1,'%')+sl('aA','Penyesuaian '+A.away,A.adj.a,-40,40,1,'%')+
+  (A.fid?'<div class="grid2" style="margin-top:10px"><div><label for="lvAuto">Refresh otomatis</label><select id="lvAuto"><option value="1">Adaptif (disarankan)</option><option value="0">Mati</option></select></div><div><label>&nbsp;</label><button id="lvNow" style="width:100%">Refresh sekarang</button></div></div><label class="row sm" style="margin-top:8px;color:var(--ink)"><input type="checkbox" id="lvSaver" style="width:auto;min-height:22px"'+(S.saver?' checked':'')+'> Hemat Kuota (semua interval ×2)</label><p class="xs mut">Adaptif: menit 0–60 tiap 60 dtk · 60–85 tiap 30 dtk · 85+ tiap 20 dtk · 3 menit setelah gol/kartu merah tiap 15 dtk · HT jeda 90 dtk lalu 60 dtk. Odds basi (>120 dtk) → odds dicek tiap 3 siklus saja.</p>':'')+'</div>';
+  [['wL',v=>{S.wLive=v/100;LS.set('ab_set',S)}],['aH',v=>A.adj.h=v],['aA',v=>A.adj.a=v]].forEach(([id,fn])=>{const el=$('#r_'+id);if(!el)return;el.oninput=()=>{$('#v_'+id).textContent=el.value+'%'};el.onchange=()=>{fn(+el.value);compute();renderAll()}});
+  const qb=$('#qGo');if(qb)qb.onclick=applyQuick;
+  const au=$('#lvAuto');if(au){au.value=pollT||S.autoLive?'1':'0';au.onchange=()=>setAuto(+au.value)}const sv2=$('#lvSaver');if(sv2)sv2.onchange=()=>{S.saver=sv2.checked;LS.set('ab_set',S);if(S.autoLive)scheduleNext();renderAll()};['#lvNow','#lvNow2'].forEach(id=>{const b=$(id);if(b)b.onclick=()=>{setStatus('<span class="spin"></span> refresh…');liveRefresh()}})}
+/* ---------- backtest live ---------- */
+function stateAt(evs,el,inclHtExtra){const sc={h:0,a:0},reds=[];(evs||[]).forEach(e=>{const t=(e.time&&e.time.elapsed)||0;const ok=inclHtExtra?t<=45:t<=el;if(!ok)return;const side=e.side;
+  if(e.type==='Goal'&&!/missed/i.test(e.detail||''))sc[side]++;if(e.type==='Card'&&/red|second yellow/i.test(e.detail||''))reds.push({side,u:uFromEvent(e),min:t})});return{sc,reds}}
+/* ---------- 5 uji skenario live ---------- */
+function liveSelfTest(){const keepAdd=[ADD1,ADD2];applyAdded(null);const pr={lh:1.4,la:1.1},T=[];const P=(c,sc)=>liveProbs(c.lh,c.la,sc);
+  {const u=uFromMinute(70),sc={h:0,a:0};const base=P(liveCore({prior:pr,u,score:sc}),sc);const xg={h:{v:1.2,kind:'resmi'},a:{v:0.2,kind:'resmi'}};const share=(3*1.2+0.5*12)/((3*1.2+0.5*12)+(3*0.2+0.5*3));
+    const now=P(liveCore({prior:pr,u,score:sc,xg,mom:momMult(share)}),sc);T.push(['a','0-0 menit 70, xG 1.20 vs 0.20, tembakan 12 vs 3','Home naik signifikan (≥ +5 poin) dari prior',pct(base.H,1)+' → '+pct(now.H,1),now.H-base.H>=0.05])}
+  {const u=uFromMinute(30),sc={h:1,a:0};const base=P(liveCore({prior:pr,u,score:sc}),sc);const now=P(liveCore({prior:pr,u,score:sc,xg:{h:{v:0.10,kind:'resmi'},a:{v:0.60,kind:'resmi'}}}),sc);
+    T.push(['b','1-0 menit 30, xG unggul 0.10 vs 0.60','Home turun dari versi tanpa xG dan tidak > 70%',pct(base.H,1)+' → '+pct(now.H,1),now.H<base.H&&now.H<=0.70])}
+  {const u=uFromMinute(65),sc={h:1,a:1};const base=P(liveCore({prior:pr,u,score:sc}),sc);const now=P(liveCore({prior:pr,u,score:sc,reds:[{side:'a',u,min:65}]}),sc);
+    T.push(['c','1-1 menit 65 + kartu merah away','Home naik, tetap < 85%',pct(base.H,1)+' → '+pct(now.H,1),now.H>base.H&&now.H<0.85])}
+  {const why=cornerAvoid({sel:'O',line:9.5,now:5,remMin:TOT-uFromMinute(25),pace10:0.4});T.push(['d','Corner 5 menit 25, Over 9.5, pace 0,4/10 menit','AVOID Over',why?'AVOID':'tidak diblok',!!why])}
+  {const v=oddsAgeVerdict(180);T.push(['e','Odds live umur 180 detik','WAIT, tidak boleh BET',v,v==='WAIT'])}
+  {const st={shots:6,sot:3,inbox:0,outbox:6,cor:2,xg:1.2};const bc=proxyBigChances(st),ref=proxyBigChances({shots:6,sot:3,inbox:5,outbox:1});T.push(['f','xG 1,20 vs 0,20 tapi tembakan dalam kotak 0','Big Chances (Proxy) kecil','BC '+bc.toFixed(2)+' (pembanding 5 tembakan dalam kotak: '+ref.toFixed(2)+')',bc<0.5])}
+  {const ad=addedSummary([1,2,2,3,2,1,2,3,2,2],[5,6,7,8,8,9,10,8,7,9,11,8]);const r=remMinutes({status:'2H',elapsed:85,u:uFromMinute(85),added:ad});
+    T.push(['g','Liga dengan added time rata-rata '+ad.a2.toFixed(1)+' menit, menit 85','Sisa menit berupa rentang, bukan angka pasti','Sisa '+Math.round(r.lo)+'–'+Math.round(r.hi)+' menit (added '+Math.round(r.addLo)+'–'+Math.round(r.addHi)+')',r.hi-r.lo>=1&&r.lo>=5])}
+  applyAdded({a1:keepAdd[0],a2:keepAdd[1]});return T}
+function renderSelfTest(){const T=liveSelfTest();$('#stOut').innerHTML='<div class="card"><h2>Uji skenario live</h2><div class="scroll"><table><tr><th></th><th>Skenario</th><th>Harus</th><th class="n">Hasil</th><th class="n"></th></tr>'+T.map(t=>'<tr><td>'+t[0]+'</td><td>'+esc(t[1])+'</td><td>'+esc(t[2])+'</td><td class="n">'+esc(t[3])+'</td><td class="n"><b style="color:var(--'+(t[4]?'good':'bad')+')">'+(t[4]?'LOLOS':'GAGAL')+'</b></td></tr>').join('')+'</table></div><p class="xs mut">Prior uji: 1,40 – 1,10 gol. Dijalankan langsung dengan fungsi model live yang sama (liveCore, cornerAvoid, oddsAgeVerdict, proxyBigChances, remMinutes). Skenario backtest live 100 laga: jalankan tombol Backtest live di atas.</p></div>'}
+
+/* ===================== LIVE v4: proxy, added time liga, polling adaptif ===================== */
+/* Proxy untuk data yang tidak ada di API-Football — selalu diberi label PROXY di UI */
+function proxyDangerousAttacks(s){if(!s)return 0;return(s.shots||0)+(s.inbox||0)*1.5+(s.cor||0)*0.8}
+function proxyBigChances(s){if(!s||!s.shots)return 0;const ib=s.inbox||0;return(s.sot||0)*(ib/s.shots)+0.5*ib}
+function proxyFieldTilt(h,a){h=h||{};a=a||{};const ah=(h.shots||0)+(h.cor||0),aa=(a.shots||0)+(a.cor||0);const share=ah/(ah+aa+0.001);
+  const pos=h.pos!=null?h.pos/100:0.5;const tH=0.6*share+0.4*pos;return{h:tH,a:1-tH,hasPos:h.pos!=null}}
+/* added time per liga dari histori (event terakhir di menit 45+x / 90+x) */
+function pctile(arr,q){if(!arr.length)return null;const s=arr.slice().sort((a,b)=>a-b);const i=(s.length-1)*q,lo=Math.floor(i),hi=Math.ceil(i);return s[lo]+(s[hi]-s[lo])*(i-lo)}
+function addedFromFixtures(list){const e1=[],e2=[];list.forEach(f=>{const ev=f.events||[];if(!ev.length)return;let m1=null,m2=null;
+  ev.forEach(e=>{const el=e.time&&e.time.elapsed,ex=(e.time&&e.time.extra)||0;if(el===45)m1=Math.max(m1??0,ex);if(el===90)m2=Math.max(m2??0,ex)});
+  if(m1!=null)e1.push(m1+1);if(m2!=null)e2.push(m2+1)});return{e1,e2}}
+function addedSummary(e1,e2,ts){const n1=e1.length,n2=e2.length,avg=a=>a.reduce((x,y)=>x+y,0)/a.length;const generic=n2<10;
+  return{v:1,ts:ts||Date.now(),n1,n2,generic,a1:n1>=10?avg(e1):2,a2:!generic?avg(e2):6,r1:n1>=10?[pctile(e1,0.2),pctile(e1,0.8)]:[1,3],r2:!generic?[pctile(e2,0.2),pctile(e2,0.8)]:[4,8]}}
+async function computeAddedTimeByLeague(leagueId,season){const k='ab_added_'+leagueId;const c=LS.get(k,null);if(c&&c.v===1&&Date.now()-c.ts<3*864e5)return c;
+  let lf=null;try{lf=await afGet('fixtures',{league:leagueId,season},720)}catch(e){}
+  const fin=((lf&&lf.response)||[]).filter(f=>['FT','AET','PEN'].includes(f.fixture.status.short)).sort((a,b)=>new Date(b.fixture.date)-new Date(a.fixture.date)).slice(0,50);
+  let fx=[];for(let i=0;i<fin.length;i+=20){try{const j=await afGet('fixtures',{ids:fin.slice(i,i+20).map(f=>f.fixture.id).join('-')},10080);fx=fx.concat(j.response||[])}catch(e){break}}
+  const {e1,e2}=addedFromFixtures(fx);const out=addedSummary(e1,e2);
+  const ch=[],ca=[];fx.forEach(f=>{const st=f.statistics||[];const g=tid=>{const t=st.find(x=>x.team.id===tid);const s=t&&(t.statistics||[]).find(y=>y.type==='Corner Kicks');return s&&s.value!=null?num(s.value):null};
+    const h=g(f.teams.home.id),a=g(f.teams.away.id);if(h!=null&&a!=null){ch.push(h);ca.push(a)}});
+  if(ch.length>=10){out.corH=ch.reduce((x,y)=>x+y,0)/ch.length;out.corA=ca.reduce((x,y)=>x+y,0)/ca.length;out.nc=ch.length}
+  LS.set(k,out);return out}
+function applyAdded(ad){ADD1=ad?ad.a1:2;ADD2=ad?ad.a2:6;HT_U=45+ADD1;TOT=HT_U+45+ADD2}
+/* sisa menit sebagai rentang */
+function remMinutes(L){const ad=L&&L.added||{a1:ADD1,a2:ADD2,r1:[ADD1-1,ADD1+1],r2:[ADD2-2,ADD2+2]};const st=L.status,el=L.elapsed||0;let base,lo,hi;
+  if(st==='1H'){base=Math.max(0,45-el)+45;const x=el>=45?(el-45):0;lo=base+Math.max(0,ad.r1[0]-x)+ad.r2[0];hi=base+Math.max(0,ad.r1[1]-x)+ad.r2[1]}
+  else if(st==='HT'){base=45;lo=base+ad.r2[0];hi=base+ad.r2[1]}
+  else if(st==='2H'){if(el<90){base=90-el;lo=base+ad.r2[0];hi=base+ad.r2[1]}else{const x=el-90;lo=Math.max(0.5,ad.r2[0]-x);hi=Math.max(1,ad.r2[1]-x)}}
+  else{lo=hi=Math.max(0,TOT-L.u)}
+  lo=Math.max(0,lo);hi=Math.max(lo,hi);return{mid:(lo+hi)/2,lo,hi,addLo:st==='1H'?ad.r1[0]:ad.r2[0],addHi:st==='1H'?ad.r1[1]:ad.r2[1],generic:!!ad.generic}}
+function remText(L){const r=remMinutes(L);return 'Sisa '+Math.round(r.lo)+'–'+Math.round(r.hi)+' menit (estimasi added time '+Math.round(r.addLo)+'–'+Math.round(r.addHi)+' menit'+(r.generic?', Added Time Umum (sampel kurang)':'')+')'}
+/* polling adaptif */
+let pollT=null;
+function getPollInterval(){const L=A&&A.live;if(!L)return 60;let s;const el=L.elapsed||0;
+  if(L.status==='HT'){s=L.htSeen?60:90;L.htSeen=true}else{if(L.freezeUntil&&Date.now()<L.freezeUntil)s=15;else if(el>=85)s=20;else if(el>=60)s=30;else s=60}
+  if(S.saver)s*=2;return s}
+function reqPerPoll(){const L=A.live;const odds=!L.oddsStale||((L.cycle||0)%3===0);return 1+(odds?1:0)+(odds&&S.oaKey?1:0)}
+function estRemainingReq(){const L=A.live;if(!L)return 0;const r=remMinutes(L).hi*60+(L.status==='1H'?15*60:0);return Math.ceil(r/getPollIntervalPeek())*reqPerPoll()}
+function getPollIntervalPeek(){const L=A.live;const seen=L.htSeen;const s=getPollInterval();L.htSeen=seen;return s}
+function scheduleNext(){clearTimeout(pollT);pollT=null;if(!S.autoLive||!A||!A.live||!A.fid||['FT','AET','PEN'].includes(A.live.status))return;const me=A;const s=getPollInterval();A.live.pollS=s;A.live.nextAt=Date.now()+s*1000;
+  pollT=setTimeout(async()=>{if(A!==me)return;await liveRefresh();scheduleNext()},s*1000)}
+function stopLive(){clearTimeout(pollT);pollT=null}
+function setAuto(on){S.autoLive=!!(+on);LS.set('ab_set',S);stopLive();if(S.autoLive)scheduleNext();const s=$('#lvAuto');if(s)s.value=S.autoLive?'1':'0'}
+async function liveBacktest(){const out=$('#btLiveOut');const lid=+$('#btLg').value,season=+$('#btSs').value;const keepAdd=[ADD1,ADD2];
+  try{if(!await testFetch()){out.innerHTML=envMsg();return}out.innerHTML='<p class="sm mut"><span class="spin"></span> menyiapkan prior walk-forward…</p>';
+    const [p,c]=await Promise.all([afGet('fixtures',{league:lid,season:season-1},10080).catch(()=>null),afGet('fixtures',{league:lid,season},720)]);
+    const rows=walkForward(p&&p.response,c&&c.response).filter(r=>r.id).slice(-100);if(rows.length<30){out.innerHTML='<div class="note err">Hanya '+rows.length+' laga dengan prior — sampel kurang dari 30, coba musim sebelumnya.</div>';return}
+    const ids=rows.map(r=>r.id);const fx=new Map();for(let i=0;i<ids.length;i+=20){out.innerHTML='<p class="sm mut"><span class="spin"></span> mengambil kejadian laga '+(i+1)+'–'+Math.min(ids.length,i+20)+'…</p>';const j=await afGet('fixtures',{ids:ids.slice(i,i+20).join('-')},10080);(j.response||[]).forEach(f=>fx.set(f.fixture.id,f))}
+    const {e1,e2}=addedFromFixtures([...fx.values()]);const ad=addedSummary(e1,e2);LS.set('ab_added_'+lid,{...ad,...(LS.get('ab_added_'+lid,{})||{}),...ad});applyAdded(ad);
+    const cal=LS.get('ab_cal_'+lid,null);const CP=[['Pra-laga',0,false,()=>0],['Menit 30',30,false,()=>30],['HT',45,true,()=>HT_U],['Menit 60',60,false,()=>uFromMinute(60)]];
+    const res={};const pairs1=[],pairsO=[];let used=0;const bets=[];
+    rows.forEach(r=>{const f=fx.get(r.id);if(!f||!f.events)return;const hid=f.teams.home.id;const ft=f.score&&f.score.fulltime&&f.score.fulltime.home!=null?f.score.fulltime:f.goals;
+      const evs=f.events.map(e=>({...e,side:e.team&&e.team.id===hid?'h':'a'}));const g=evs.filter(e=>e.type==='Goal'&&!/missed/i.test(e.detail||''));
+      if(g.filter(e=>e.side==='h').length!==ft.home||g.filter(e=>e.side==='a').length!==ft.away)return;used++;
+      const pr=cal?calLam(r.lh,r.la,cal.ks,cal.kt):{lh:r.lh,la:r.la};const naive={lh:r.lgH,la:r.lgA};const resF=ft.home>ft.away?'H':ft.home<ft.away?'A':'D';
+      const states=CP.map(([nm,el,ht,uf])=>{const s=el===0?{sc:{h:0,a:0},reds:[]}:stateAt(evs,el,ht);const u=uf();const pb=liveProbs(...Object.values((({lh,la})=>({lh,la}))(liveCore({prior:pr,u,score:s.sc,reds:s.reds}))),s.sc);
+        const nv=liveCore({prior:naive,u,score:s.sc,reds:s.reds});const pn=liveProbs(nv.lh,nv.la,s.sc);return{nm,el,s,pb,pn}});
+      states.forEach((st,i)=>{const {nm,s,pb}=st;const more=(ft.home+ft.away)>(s.sc.h+s.sc.a)?1:0;
+        const R=res[nm]=res[nm]||{n:0,br:0,ll:0,hit:0,brO:0,hitO:0};R.n++;['H','D','A'].forEach(k=>{R.br+=(pb[k]-(resF===k?1:0))**2;if(i>0)pairs1.push([pb[k],resF===k?1:0])});R.ll+=-Math.log(Math.max(1e-6,pb[resF]));
+        if(['H','D','A'].sort((x,y)=>pb[y]-pb[x])[0]===resF)R.hit++;R.brO+=(pb.more-more)**2;if((pb.more>0.5)===(more===1))R.hitO++;if(i>0)pairsO.push([pb.more,more]);
+        if(i===0)return;const nxt=states[i+1];
+        /* Lapis B: odds simulasi dari pasar naif (rata-rata liga) + margin 5% − slippage 2% */
+        const cands=[['H',pb.H,st.pn.H,resF==='H'],['D',pb.D,st.pn.D,resF==='D'],['A',pb.A,st.pn.A,resF==='A'],['Gol lagi: Ya',pb.more,st.pn.more,more===1],['Gol lagi: Tidak',1-pb.more,1-st.pn.more,more===0]];
+        cands.forEach(([lab,pm,pnv,won],ci)=>{if(pnv<0.03||pnv>0.97)return;const odds=(1/pnv)/1.05*0.98;const ev=pm*odds-1;if(ev<=0.06)return;
+          let clv=null;if(nxt){const q=ci<3?nxt.pn[['H','D','A'][ci]]:ci===3?nxt.pn.more:1-nxt.pn.more;if(q>0.01)clv=odds/((1/q)/1.05)-1}
+          bets.push({cp:nm,lab,odds,pm,ev,won,pl:won?odds-1:-1,clv})})})});
+    applyAdded({a1:keepAdd[0],a2:keepAdd[1]});
+    if(used<20){out.innerHTML='<div class="note err">Data kejadian hanya cocok untuk '+used+' laga — sampel kurang dari 20.</div>';return}
+    const pl=fitPlatt(pairs1),po=fitPlatt(pairsO);const cls=pl.a<0.9?'overconfident':pl.a>1.1?'underconfident':'terkalibrasi';
+    LS.set('ab_livecal_'+lid,{a:pl.a,b:pl.b,ao:po.a,bo:po.b,n:used,cls,season,ts:Date.now()});
+    const f3=x=>x.toFixed(3);const order=['Pra-laga','Menit 30','HT','Menit 60'];const br=order.map(n=>res[n]?res[n].br/res[n].n:null);const mx=Math.max(...br.filter(x=>x!=null),0.01);
+    const overreact=br[3]!=null&&br[2]!=null&&br[3]>br[2]+0.005;
+    const chart='<div style="margin:8px 0">'+order.map((n,i)=>br[i]==null?'':'<div class="row xs" style="gap:8px;margin:4px 0"><span style="width:70px">'+n+'</span><div style="flex:1;background:var(--chip);border-radius:6px;height:16px"><div style="width:'+(br[i]/mx*100).toFixed(1)+'%;height:16px;border-radius:6px;background:'+(i===3&&overreact?'var(--bad)':'var(--pitch2)')+'"></div></div><b style="width:48px;text-align:right">'+f3(br[i])+'</b></div>').join('')+'</div>';
+    const nb=bets.length,won=bets.filter(b=>b.won).length,pnl=bets.reduce((a,b)=>a+b.pl,0),cl=bets.filter(b=>b.clv!=null);const aclv=cl.length?cl.reduce((a,b)=>a+b.clv,0)/cl.length:null;
+    const byCp=order.slice(1).map(n=>{const bs=bets.filter(b=>b.cp===n);return[n,bs.length,bs.length?bs.reduce((a,b)=>a+b.pl,0)/bs.length:null]});
+    out.innerHTML='<div class="card"><h2>Lapis A · Kalibrasi model live</h2><p class="xs mut" style="margin-top:-4px">'+used+' laga. Di tiap titik model hanya tahu prior pra-laga (walk-forward), skor, menit, kartu merah — xG/momentum per menit tidak ada secara historis. Added time liga: babak 1 '+ad.a1.toFixed(1)+', babak 2 '+ad.a2.toFixed(1)+' menit ('+(ad.generic?'Added Time Umum (sampel kurang)':ad.n2+' laga')+').</p>'+
+      '<h3>Brier 1X2 per titik waktu</h3>'+chart+'<p class="sm">'+(overreact?'<b style="color:var(--bad)">Brier naik setelah menit 60 → model live overreact.</b>':'Brier turun seiring waktu — tidak ada tanda overreact.')+'</p>'+
+      '<div class="scroll"><table><tr><th>Titik</th><th class="n">Brier 1X2</th><th class="n">Log loss</th><th class="n">Hit 1X2</th><th class="n">Brier "ada gol lagi"</th><th class="n">Hit</th></tr>'+order.map(nm=>{const R=res[nm];return R?'<tr><td>'+nm+'</td><td class="n">'+f3(R.br/R.n)+'</td><td class="n">'+f3(R.ll/R.n)+'</td><td class="n">'+pct(R.hit/R.n,1)+'</td><td class="n">'+f3(R.brO/R.n)+'</td><td class="n">'+pct(R.hitO/R.n,1)+'</td></tr>':''}).join('')+'</table></div>'+
+      '<h3>Status kalibrasi: <span style="color:var(--'+(cls==='terkalibrasi'?'good':'warn')+')">'+cls.toUpperCase()+'</span></h3><p class="sm">Platt 1X2 a='+pl.a.toFixed(2)+', b='+pl.b.toFixed(2)+' · "ada gol lagi" a='+po.a.toFixed(2)+', b='+po.b.toFixed(2)+'. '+(cls==='terkalibrasi'?'Tidak perlu koreksi.':'Koreksi Platt otomatis dipakai di live liga ini (min. 50 laga).')+'</p></div>'+
+      '<div class="card"><h2>Lapis B · ROI Simulasi</h2><div class="note err"><b>ROI Simulasi, bukan ROI historis bandar.</b> API-Football tidak menyediakan odds live historis. Odds simulasi = harga wajar "pasar naif" (rata-rata gol liga, tanpa kekuatan tim) + margin 5% − slippage 2%. Bet dicatat bila EV model > 6%. Ini mengukur apakah informasi model (kekuatan tim + kalibrasi) mengalahkan pasar yang naif — pasar sungguhan jauh lebih tajam, jadi ROI nyata hampir pasti lebih rendah.</div>'+
+      '<div class="kpis" style="margin-top:10px"><div class="kpi"><b>'+nb+'</b><span>Bet simulasi</span></div><div class="kpi"><b style="color:'+(pnl>=0?'var(--good)':'var(--bad)')+'">'+(nb?((pnl/nb)*100).toFixed(1)+'%':'–')+'</b><span>ROI simulasi</span></div><div class="kpi"><b>'+(nb?pct(won/nb,1):'–')+'</b><span>Hit rate</span></div><div class="kpi"><b>'+(aclv!=null?(aclv>0?'+':'')+(aclv*100).toFixed(1)+'%':'–')+'</b><span>CLV simulasi</span></div></div>'+
+      '<table style="margin-top:8px"><tr><th>Titik</th><th class="n">Bet</th><th class="n">ROI</th></tr>'+byCp.map(([n,k,r])=>'<tr><td>'+n+'</td><td class="n">'+k+'</td><td class="n">'+(r==null?'–':(r*100).toFixed(1)+'%')+'</td></tr>').join('')+'</table>'+
+      '<p class="xs mut">CLV simulasi = odds yang diambil dibanding harga pasar naif di titik berikutnya (menit 30 → HT → 60). Catatan: kalau odds simulasi dibuat dari harga wajar model itu sendiri, EV selalu −6,7% dan tidak akan pernah ada bet — karena itu dipakai pasar naif sebagai pembanding.</p></div>'}
+  catch(e){applyAdded({a1:keepAdd[0],a2:keepAdd[1]});out.innerHTML='<div class="note err">'+esc(e.message)+'</div>'}}
+
 /* ---------- nav & settings ---------- */
 const VIEWS={api:'#vApi',live:'#vLive',val:'#vVal',bet:'#vBet',bt:'#vBt',man:'#vMan',ana:'#vAna'};
 function show(v){if(v!=='ana')stopLive();Object.entries(VIEWS).forEach(([k,id])=>{const el=$(id);if(el)el.classList.toggle('hide',k!==v)});
@@ -1353,17 +1571,17 @@ document.addEventListener('click',e=>{const b=e.target.closest('.bLog');if(b&&A&
   const d=e.target.closest('.bDel');if(d){const id=+d.closest('[data-id]').dataset.id;putBets(getBets().filter(x=>x.id!==id));renderBets()}});
 $('#btList').addEventListener('change',e=>{const card=e.target.closest('[data-id]');if(!card)return;const bets=getBets();const b=bets.find(x=>x.id===+card.dataset.id);if(!b)return;
   if(e.target.classList.contains('bRes')){b.res=e.target.value||null;settleBet(b)}if(e.target.classList.contains('bClose')){b.close=toDec(e.target.value);b.closeFair=null;calcClv(b)}putBets(bets);renderBets()});
-$('#mLive').onclick=()=>show('live');$('#bLive').onclick=loadLive;$('#lvQ').oninput=renderLive;$('#lvList').onclick=e=>{const b=e.target.closest('.fx');if(b)liveAnalyze(+b.dataset.id).then(()=>setAuto(S.liveInt>0?S.liveInt:120))};$('#bLm').onclick=liveManual;$('#tabs').onclick=e=>{const b=e.target.closest('button');if(b&&A)setTab(b.dataset.t)};
+$('#mLive').onclick=()=>show('live');$('#bLive').onclick=loadLive;$('#lvQ').oninput=renderLive;$('#lvList').onclick=e=>{const b=e.target.closest('.fx');if(b)liveAnalyze(+b.dataset.id).then(()=>setAuto(1))};$('#bLm').onclick=liveManual;$('#tabs').onclick=e=>{const b=e.target.closest('button');if(b&&A)setTab(b.dataset.t)};
 $('#btLg').innerHTML=BT_LEAGUES.map(([id,n])=>'<option value="'+id+'">'+esc(n)+'</option>').join('');{const d=new Date();$('#btSs').value=d.getMonth()>=6?d.getFullYear():d.getFullYear()-1}
-$('#bBt').onclick=runBacktest;$('#btSaved').onclick=e=>{const b=e.target.closest('.bCalDel');if(b){try{localStorage.removeItem(calKey(+b.dataset.id))}catch(x){}renderBtSaved()}};
+$('#bBt').onclick=runBacktest;$('#bBtLive').onclick=liveBacktest;$('#bSelf').onclick=renderSelfTest;$('#btSaved').onclick=e=>{const b=e.target.closest('.bCalDel');if(b){try{localStorage.removeItem(calKey(+b.dataset.id))}catch(x){}renderBtSaved()}};
 document.addEventListener('click',e=>{if(e.target.closest('.bOddsRef'))refreshOdds()});
-setInterval(()=>{const el=document.getElementById('updAgo');if(el&&A&&A.live&&A.live.upd){const s2=Math.round((Date.now()-A.live.upd)/1000);el.textContent=s2<60?s2+' detik lalu':Math.floor(s2/60)+' menit lalu'}},1000);
+setInterval(()=>{const fz=document.getElementById('frz');if(fz&&A&&A.live&&A.live.freezeUntil){const r=Math.max(0,Math.round((A.live.freezeUntil-Date.now())/1000));fz.textContent=Math.floor(r/60)+':'+String(r%60).padStart(2,'0');if(r===0&&A.guard&&A.guard.freeze){A.guard=liveGuard();compute();renderAll()}}const el=document.getElementById('updAgo');if(el&&A&&A.live&&A.live.upd){const s2=Math.round((Date.now()-A.live.upd)/1000);el.textContent=s2<60?s2+' detik lalu':Math.floor(s2/60)+' menit lalu'}},1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&A&&A.live&&A.fid&&!$('#vAna').classList.contains('hide')&&(!A.live.upd||Date.now()-A.live.upd>20000))liveRefresh()});
 $('#bAi').onclick=runAI;$('#bAiStop').onclick=()=>aiCtl&&aiCtl.abort();
 $('#fDate').value=today();loadSet();
 if(!S.afKey){$('#setPanel').classList.remove('hide')}
 testFetch().then(ok=>{if(!ok){const n=$('#envNote');n.classList.remove('hide');n.innerHTML='Halaman ini sedang dibuka di dalam Claude, yang memblokir koneksi ke API luar. Mode otomatis jalan setelah file di-host (Netlify Drop / GitHub Pages). <b>Input manual</b> dan <b>Analisis AI</b> tetap berfungsi di sini.'}});
-window.__AB={buildModel,makeSel:(...a)=>makeSel(...a),evalSel,settle,devig,fitMarket,mapAF,normAF,setA:o=>A=newA(o),getA:()=>A,compute,toDec,fmtOdd,catalog,consensus};
+window.__AB={proxyBigChances,proxyDangerousAttacks,proxyFieldTilt,remMinutes,addedSummary,liveProbs,cornerAvoid,oddsAgeVerdict,liveSelfTest,xgLive,uFromMinute,TOT,buildModel,makeSel:(...a)=>makeSel(...a),evalSel,settle,devig,fitMarket,mapAF,normAF,setA:o=>A=newA(o),getA:()=>A,compute,toDec,fmtOdd,catalog,consensus};
 }
 </script>
 </body>
