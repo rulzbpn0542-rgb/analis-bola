@@ -1,5 +1,13 @@
 <!DOCTYPE html>
 <!--
+CHANGELOG — v7 (Tabel Pasar lengkap)
+1. Tab baru 'Tabel Pasar': 1X2, DC, O/U 0.5–4.5, BTTS, AH ±0.5/±1.5, Correct Score top 5, corner & kartu (model terpisah) dengan kolom Prob, Prob model, Fair, Odds, Edge, EV (Rp), Value/Skip, stake ¼ Kelly maks 2%, Confidence. Toggle Semua/Hanya Value, filter jenis, sort per kolom.
+2. Pra-laga: prob akhir = 70% model murni (Dixon-Coles, matriks yang sama untuk semua pasar gol, + Platt) + 30% odds pasar tanpa margin. Live: model live yang ada (bobot pasar dinamis + kalibrasi live), tanpa hitung ulang dari nol.
+3. Platt pra-laga (pa,pb) dihitung di Backtest dan disimpan di ab_cal_<liga>.
+4. Validasi: bandingkan odds API-Football vs The Odds API, peringatan data/odds basi, lineup belum resmi (conf maks Medium, stake ×0,5), pemain kunci absen; tabel waktu update.
+5. Matriks skor 0–6+ dan distribusi total gol. Keunggulan kandang per liga dari klasemen (menggantikan 1,08/0,92 tetap).
+6. Matriks model murni di-cache; tabel di-cache per kondisi data dan hanya dirender saat tab dibuka.
+
 CHANGELOG — v6.2
 1. Kartu rekomendasi AH live: tampilkan padanan handicap skor penuh ala 1xBet (mis. Atletico -0.5 dari 1-3 = Atletico -2.5).
 2. The Odds API 401: pesan jelas (kuota habis/key salah), jeda otomatis 1 jam agar tidak membuang request; direset saat Simpan pengaturan.
@@ -116,6 +124,10 @@ label{font-size:13px;color:var(--mut);display:block;margin:8px 0 3px}
 .seg button.on{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .tabs{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;gap:6px;overflow-x:auto;padding:8px 0;scrollbar-width:none}
 .tabs button{flex:none;min-height:38px;border-radius:20px;font-size:14px}
+.tblw table.mt td:first-child,.tblw table.mt th:first-child{position:sticky;left:0;background:var(--card,#16201b);z-index:1;min-width:130px}
+table.mt td,table.mt th{font-size:13px;padding:6px 7px;white-space:nowrap}table.mt td:first-child{white-space:normal}
+table.mt tr.val td{background:rgba(56,189,128,.07)}.tsort{cursor:pointer;text-decoration:underline dotted}.tsort.on{color:var(--good)}
+table.mx td,table.mx th{font-size:12px;padding:5px 6px}.tOnly.on,.tGrp.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .tabs button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .lg{font:700 13px Inter;color:var(--mut);margin:16px 2px 6px;display:flex;gap:6px;align-items:center}
 .fx{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:12px;margin:6px 0;cursor:pointer;width:100%;text-align:left;font-weight:400}
@@ -320,9 +332,9 @@ footer{font-size:12px;color:var(--mut);text-align:center;padding:20px}
   <div class="row" style="margin-top:6px"><button id="bBack">← Kembali</button><span id="status" class="sm mut"></span></div>
   <div class="score" id="sb"></div>
   <nav class="tabs" id="tabs">
-    <button data-t="sum" class="on">Ringkasan</button><button data-t="rec">Rekomendasi</button><button data-t="mkt">Semua Pasar</button><button data-t="pas">Pasaran</button><button data-t="hc">Babak 1 & Corner</button><button data-t="dat">Data</button><button data-t="ai">Analisis AI</button>
+    <button data-t="sum" class="on">Ringkasan</button><button data-t="rec">Rekomendasi</button><button data-t="tbl">Tabel Pasar</button><button data-t="mkt">Semua Pasar</button><button data-t="pas">Pasaran</button><button data-t="hc">Babak 1 & Corner</button><button data-t="dat">Data</button><button data-t="ai">Analisis AI</button>
   </nav>
-  <div id="tSum"></div><div id="tRec" class="hide"></div><div id="tMkt" class="hide"></div><div id="tPas" class="hide"></div><div id="tDat" class="hide"></div><div id="tHc" class="hide"></div>
+  <div id="tSum"></div><div id="tRec" class="hide"></div><div id="tTbl" class="hide"></div><div id="tMkt" class="hide"></div><div id="tPas" class="hide"></div><div id="tDat" class="hide"></div><div id="tHc" class="hide"></div>
   <div id="tAi" class="hide">
     <div class="card">
       <h2>Analisis AI</h2>
@@ -682,7 +694,7 @@ async function analyzeFixture(id,opt={}){const f=opt.f||FX.find(x=>x.fixture.id=
   A.lgAvg=lgAvg;
   const st=statLam(A.data.hs,A.data.as,lgAvg);if(st)A.src.stat=st;
   let fh=formOf(r.hl,H.id,id),fa=formOf(r.al,W.id,id);fh=fh&&formAdj(fh,fh.list,H.id);fa=fa&&formAdj(fa,fa.list,W.id);A.data.fh=fh;A.data.fa=fa;
-  if(fh&&fa){let lh=((fh.gfAdj+fa.gaAdj)/2)*1.08,la=((fa.gfAdj+fh.gaAdj)/2)*0.92;const n=Math.min(fh.list.length,fa.list.length),k=6;if(A.src.stat){lh=(n*lh+k*A.src.stat.lh)/(n+k);la=(n*la+k*A.src.stat.la)/(n+k)}A.src.form={lh,la}}
+  if(fh&&fa){const ha=leagueHA();let lh=((fh.gfAdj+fa.gaAdj)/2)*ha,la=((fa.gfAdj+fh.gaAdj)/2)/ha;const n=Math.min(fh.list.length,fa.list.length),k=6;if(A.src.stat){lh=(n*lh+k*A.src.stat.lh)/(n+k);la=(n*la+k*A.src.stat.la)/(n+k)}A.src.form={lh,la}}
   A.rest={h:restInfo(fh),a:restInfo(fa)};A.fetchedAt=Date.now();
   if(r.inj&&r.inj.response){r.inj.response.forEach(x=>{const o={id:x.player.id,name:x.player.name,type:x.player.type,reason:x.player.reason};if(x.team.id===H.id)A.inj.h.push(o);else if(x.team.id===W.id)A.inj.a.push(o)})}
   const cardAvg=s=>{try{const sum=o=>Object.values(o).reduce((a,v)=>a+(v.total||0),0);return(sum(s.cards.yellow)+sum(s.cards.red))/Math.max(1,s.fixtures.played.total)}catch(e){return null}};
@@ -816,7 +828,7 @@ function renderRec(){const all=recsAll();const me=1+S.minEdge/100;const hero=all
   else if(A.odds.length)verdict='<div class="verdict no"><b>Lewati dulu</b><span>Tidak ada odds yang memberi keuntungan harapan menurut model. Tidak bertaruh juga keputusan yang benar — atau cek tabel odds minimal di bawah untuk bandar Anda.</span></div>';
   else verdict='<div class="verdict mid"><b>Belum ada odds</b><span>Pakai tabel "Pick model" di bawah: ambil hanya kalau bandar Anda memberi odds ≥ angka minimal.</span></div>';
   const sec=(t,sub,l)=>l.length?'<div class="card"><h2>'+t+'</h2><p class="xs mut" style="margin-top:-4px">'+sub+'</p>'+l.slice(0,6).map(r=>recCard(r)).join('')+'</div>':'';
-  $('#tRec').innerHTML=oddsCheckCard()+gNote+bkNote+verdict+(hero?'<div class="card"><h2>Pick utama</h2>'+recCard(hero,true)+'<div class="row" style="margin-top:8px"><button id="bCopy">Salin semua rekomendasi</button><span id="cpMsg" class="xs mut"></span></div></div>':'')+
+  $('#tRec').innerHTML=oddsCheckCard()+gNote+bkNote+verdict+'<div class="note" style="margin:8px 0">Ini hanya pilihan terbaik yang lolos semua pengaman. Lihat <b>semua pasar beserta probabilitas, edge dan stake</b> di <button class="goTbl" style="min-height:30px;font-size:13px;padding:0 10px">Tabel Pasar →</button></div>'+(hero?'<div class="card"><h2>Pick utama</h2>'+recCard(hero,true)+'<div class="row" style="margin-top:8px"><button id="bCopy">Salin semua rekomendasi</button><span id="cpMsg" class="xs mut"></span></div></div>':'')+
   sec('Peluang tinggi','Peluang menang ≥ 58% — cocok untuk stake normal.',grp.aman)+sec('Value','Peluang sedang dengan harga bagus.',grp.value)+sec('Spekulatif','Odds tinggi, sering kalah — stake kecil saja.',grp.spek)+
   '<div class="card"><h2>Pick model + odds minimal</h2><p class="sm mut">Untuk bandar Anda sendiri: pilihan paling mungkin menurut model. Ambil hanya jika odds yang ditawarkan ≥ angka minimal (harga wajar + edge '+S.minEdge+'%).</p><div class="scroll"><table><tr><th>Pilihan</th><th class="n">Peluang</th><th class="n">Ambil jika ≥</th></tr>'+
   tg.map(r=>'<tr><td>'+esc(r.label)+'<span class="bk xs mut"> '+esc(GROUPS[r.mk])+'</span></td><td class="n">'+pct(r.W,1)+'</td><td class="n"><b>'+fmtOdd(r.W>0?1+(r.L+(me-1))/r.W:null)+'</b></td></tr>').join('')+'</table></div>'+
@@ -831,7 +843,7 @@ function explainPre(){if(A.live||!A.m)return '';const m=A.m,H=A.home,W=A.away;co
     P.push(['Form terbaru',H+': '+x.str+' ('+x.pts+'/15 poin, gol '+x.gf+'-'+x.ga+'). '+W+': '+y.str+' ('+y.pts+'/15 poin, gol '+y.gf+'-'+y.ga+'). '+(Math.abs(x.pts-y.pts)>=4?(x.pts>y.pts?H:W)+' datang dengan momentum lebih baik.':'Form kedua tim tidak jauh berbeda.')])}
   const hh=A.data.h2h;if(hh&&hh.length){let hw=0,dw=0,aw=0,g=0,bt=0;hh.forEach(f=>{const hm=f.teams.home.id===A.hid;const x=hm?f.goals.home:f.goals.away,y=hm?f.goals.away:f.goals.home;if(x>y)hw++;else if(x<y)aw++;else dw++;g+=x+y;if(x>0&&y>0)bt++});
     P.push(['Head to head',hh.length+' pertemuan terakhir: '+H+' menang '+hw+', seri '+dw+', '+W+' menang '+aw+'. Rata-rata '+(g/hh.length).toFixed(1)+' gol, BTTS terjadi '+bt+' kali. H2H hanya bobot kecil — komposisi tim sering sudah berubah.'])}
-  if(A.fid){const il=(l,n)=>l.length?n+' tanpa '+l.length+' pemain ('+l.slice(0,4).map(x=>x.name).join(', ')+(l.length>4?', …':'')+')':n+' tidak ada laporan absen';P.push(['Pemain absen',il(A.inj.h,H)+'. '+il(A.inj.a,W)+'. '+(A.inj.h.length||A.inj.a.length?'Model sudah memotong perkiraan gol tim yang kehilangan pemain (±2% per pemain).':'')+(A.data.lu&&A.data.lu.length?' Lineup resmi sudah keluar (lihat tab Data).':' Lineup resmi belum keluar — cek lagi ±1 jam sebelum kickoff.')])}
+  if(A.fid){const il=(l,n)=>l.length?n+' tanpa '+l.length+' pemain ('+l.slice(0,4).map(x=>x.name).join(', ')+(l.length>4?', …':'')+')':n+' tidak ada laporan absen';P.push(['Pemain absen',il(A.inj.h,H)+'. '+il(A.inj.a,W)+'. '+(A.inj.h.length||A.inj.a.length?'Model menurunkan serangan tim yang kehilangan pencetak gol dan menaikkan peluang lawan bila bek/kiper inti absen (hanya di bagian statistik — odds pasar sudah memperhitungkan cedera).':'')+(A.data.lu&&A.data.lu.length?' Lineup resmi sudah keluar (lihat tab Data).':' Lineup resmi belum keluar — cek lagi ±1 jam sebelum kickoff.')])}
   const x=A.cons&&A.cons['1X2|'];if(x){const dm=['H','D','A'].map(s=>[s,R1('1X2',s).W-x.fair[s]]).sort((p,q)=>Math.abs(q[1])-Math.abs(p[1]))[0];const nm=s=>s==='H'?H:s==='A'?W:'seri';
     P.push(['Kata pasar','Setelah margin bandar dihapus, pasar ('+x.src+') memberi '+H+' '+pct(x.fair.H)+', seri '+pct(x.fair.D)+', '+W+' '+pct(x.fair.A)+'. '+(Math.abs(dm[1])<0.03?'Model dan pasar sepakat — value lebih mungkin ada di pasar pinggiran atau lewat perbandingan harga antar bandar.':'Perbedaan terbesar: model '+(dm[1]>0?'lebih yakin':'kurang yakin')+' pada '+nm(dm[0])+' ('+(dm[1]>0?'+':'')+(dm[1]*100).toFixed(1)+' poin). '+(dm[1]<0?'Pasar mungkin tahu sesuatu (lineup, cedera, motivasi).':'Di sinilah peluang value utama.'))+' Margin rata-rata bandar '+pct(x.marg,1)+'.'])}
   const o25=R1('OU','O',2.5).W,bt=R1('BTTS','Y').W;P.push(['Gol',`Peluang Over 2.5 ${pct(o25)}, BTTS ${pct(bt)}. `+(o25>0.58?'Condong laga terbuka dengan banyak gol.':o25<0.42?'Condong laga ketat dengan sedikit gol.':'Tidak ada kecenderungan kuat soal jumlah gol.')+(A.cor?' Perkiraan corner '+(A.cor.h+A.cor.a).toFixed(1)+'.':'')+(A.card?' Perkiraan kartu '+A.card.toFixed(1)+'.':'')+(A.ref&&A.ref.factor?' Wasit '+A.ref.name+' rata-rata '+A.ref.avg.toFixed(1)+' kartu dalam '+A.ref.n+' laga liga ini (pembanding liga '+A.ref.lgAvg.toFixed(1)+'), jadi perkiraan kartu dikali ×'+A.ref.factor.toFixed(2)+'.':A.ref?' Wasit '+A.ref.name+': data di liga ini belum cukup ('+A.ref.n+' laga).':'')]);
@@ -937,7 +949,7 @@ if(A.elo||A.ref)h+='<div class="card"><h2>Elo & wasit</h2>'+(A.elo?'<table><tr><
   if(A.errors.length||A.notes.length)h+='<div class="card"><h2>Catatan sumber</h2>'+A.errors.concat(A.notes).map(e=>'<div class="note err">'+esc(e)+'</div>').join('')+'</div>';
   $('#tDat').innerHTML=h||'<div class="card"><p class="sm mut">Mode manual — tidak ada data tambahan.</p></div>';}
 function setTab(t){A.tab=t;renderTab(t);document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
-  ({sum:'#tSum',rec:'#tRec',mkt:'#tMkt',pas:'#tPas',dat:'#tDat',ai:'#tAi'});['sum','rec','mkt','pas','dat','ai','hc'].forEach(k=>$('#t'+k[0].toUpperCase()+k.slice(1)).classList.toggle('hide',k!==t));}
+  ({sum:'#tSum',rec:'#tRec',mkt:'#tMkt',pas:'#tPas',dat:'#tDat',ai:'#tAi'});['sum','rec','tbl','mkt','pas','dat','ai','hc'].forEach(k=>$('#t'+k[0].toUpperCase()+k.slice(1)).classList.toggle('hide',k!==t));}
 
 /* ---------- AI ---------- */
 let aiCtl=null;
@@ -1111,6 +1123,7 @@ function betsCsv(){const bets=getBets();const h=['tanggal','laga','pasar','pilih
   return [h.join(',')].concat(bets.map(b=>[b.ko||'',b.home+' vs '+b.away,GROUPS[b.mk]||b.mk,b.label,b.odd,b.stake,b.p.toFixed(3),b.close||'',b.clv!=null?b.clv.toFixed(4):'',b.res||'',b.pl??''].map(x=>'"'+String(x).replace(/"/g,'""')+'"').join(','))).join('\n')}
 
 /* ---------- pra-laga: form disesuaikan lawan, dampak pemain, jadwal ---------- */
+function leagueHA(){const t=A.data.table||[];let hg=0,ag=0;t.forEach(x=>{if(x.home&&x.away){hg+=x.home.goals.for||0;ag+=x.away.goals.for||0}});const r=hg>20&&ag>20?Math.sqrt(hg/ag):1.08;A.ha=clamp(r,1,1.25);return A.ha}
 function oppFactors(){const t=A.data.table||[];if(t.length<6)return null;let gf=0,ga=0,gp=0;t.forEach(x=>{gf+=x.all.goals.for;ga+=x.all.goals.against;gp+=x.all.played});if(!gp)return null;const avg=gf/gp;
   const m={};t.forEach(x=>{if(x.all.played>=3)m[x.team.id]={att:clamp((x.all.goals.for/x.all.played)/avg,0.5,2),def:clamp((x.all.goals.against/x.all.played)/avg,0.5,2)}});return m}
 function formAdj(f,list,tid){const of=oppFactors();if(!f||!list)return f;let w=1,sw=0,gf=0,ga=0,adj=0;
@@ -1127,7 +1140,7 @@ async function playerImpact(){const res={h:{mult:1,opp:1,det:[]},a:{mult:1,opp:1
       const s=st(p);if(!s){x.impact='belum main';return}const w=/questionable|doubt/i.test(x.type||'')?0.5:1;const g=s.goals.total||0,as=s.goals.assists||0;const share=(tg+0.6*ta)>0?(g+0.6*as)/(tg+0.6*ta):0;
       const mins=s.games.minutes||0,mshare=games?mins/(games*90):0;const pos=s.games.position||'';let d=0;
       if(/Defender|Goalkeeper/.test(pos)&&mshare>0.5)d=pos==='Goalkeeper'?0.07:0.045;else if(/Midfielder/.test(pos)&&mshare>0.6)d=0.015;att+=share*0.55*w*Math.min(1,mshare/0.5+0.2);dfn+=d*w;
-      x.impact=g+' gol, '+as+' assist ('+pct(share)+' kontribusi tim)'+(d?', bek/kiper inti':'')+(w<1?', status diragukan':'')});
+      x.key=w===1&&(share>=0.15||d>0);x.impact=g+' gol, '+as+' assist ('+pct(share)+' kontribusi tim)'+(d?', bek/kiper inti':'')+(w<1?', status diragukan':'')});
     res[side].mult=1-Math.min(0.2,att);res[side].opp=1+Math.min(0.15,dfn)}
   if(ok)A.pim=res}
 function leagueF1(lf){try{let g1=0,g=0,n=0;(lf.response||[]).forEach(f=>{const h=f.score&&f.score.halftime;if(['FT','AET','PEN'].includes(f.fixture.status.short)&&h&&h.home!=null){g1+=h.home+h.away;g+=f.goals.home+f.goals.away;n++}});
@@ -1248,14 +1261,15 @@ async function runBacktest(){const out=$('#btOut');const lid=+$('#btLg').value,s
     const cal=scoreSet(rows,best.ks,best.kt,best.rho),base=baseline(rows);
     const relRaw=reliability(rows,raw.pr),relCal=reliability(rows,cal.pr);
     const lgName=(BT_LEAGUES.find(x=>x[0]===lid)||[0,$('#btLg').selectedOptions[0].textContent])[1];
-    const save={ks:+best.ks.toFixed(2),kt:+best.kt.toFixed(2),rho:+best.rho.toFixed(2),n:rows.length,season:+$('#btSs').value,brier:cal.brier,logloss:cal.logloss,acc:cal.acc,brierRaw:raw.brier,date:Date.now(),name:lgName};
+    const pp=[];cal.pr.forEach((p,i)=>{const r=rows[i];pp.push([p.H,r.res==='H'?1:0],[p.D,r.res==='D'?1:0],[p.A,r.res==='A'?1:0],[p.O,r.o],[p.B,r.b])});const plt=fitPlatt(pp);
+    const save={pa:+plt.a.toFixed(3),pb:+plt.b.toFixed(3),ks:+best.ks.toFixed(2),kt:+best.kt.toFixed(2),rho:+best.rho.toFixed(2),n:rows.length,season:+$('#btSs').value,brier:cal.brier,logloss:cal.logloss,acc:cal.acc,brierRaw:raw.brier,date:Date.now(),name:lgName};
     LS.set(calKey(lid),save);
     const skill=1-cal.brier/base.brier;
     const f3=x=>x.toFixed(3);const row=(n,a,b,c)=>'<tr><td>'+n+'</td><td class="n">'+a+'</td><td class="n">'+b+'</td><td class="n">'+c+'</td></tr>';
     out.innerHTML='<div class="card"><h2>Hasil backtest · '+esc(lgName)+'</h2><p class="xs mut" style="margin-top:-4px">'+rows.length+' laga diuji walk-forward (tiap laga diprediksi hanya dengan data sebelum laga itu). Model inti: statistik kandang/tandang berbobot waktu + Elo. Tanpa odds, cedera, dan lineup.</p>'+
       '<div class="kpis"><div class="kpi"><b>'+pct(cal.acc,1)+'</b><span>Akurasi 1X2 (pilihan teratas)</span></div><div class="kpi"><b>'+f3(cal.brier)+'</b><span>Brier 1X2 (makin kecil makin baik)</span></div><div class="kpi"><b>'+f3(cal.logloss)+'</b><span>Log loss 1X2</span></div><div class="kpi"><b style="color:'+(skill>0?'var(--good)':'var(--bad)')+'">'+(skill>0?'+':'')+(skill*100).toFixed(1)+'%</b><span>Lebih baik dari tebakan rata-rata liga</span></div></div>'+
       '<div class="scroll" style="margin-top:10px"><table><tr><th>Ukuran</th><th class="n">Sebelum kalibrasi</th><th class="n">Sesudah</th><th class="n">Rata-rata liga</th></tr>'+row('Brier 1X2',f3(raw.brier),f3(cal.brier),f3(base.brier))+row('Log loss 1X2',f3(raw.logloss),f3(cal.logloss),f3(base.logloss))+row('Brier Over 2.5',f3(raw.brierO),f3(cal.brierO),f3(base.brierO))+row('Akurasi 1X2',pct(raw.acc,1),pct(cal.acc,1),pct(Math.max(base.fr.H,base.fr.D,base.fr.A),1))+'</table></div>'+
-      '<h3>Faktor kalibrasi tersimpan</h3><p class="sm">Selisih kekuatan ×'+save.ks.toFixed(2)+' · total gol ×'+save.kt.toFixed(2)+' · ρ Dixon-Coles '+save.rho.toFixed(2)+'. '+(save.ks<0.95?'Model sebelumnya terlalu yakin pada tim kuat — sekarang diredam.':save.ks>1.05?'Model sebelumnya terlalu ragu — perbedaan kekuatan diperbesar.':'Skala kekuatan sudah pas.')+' Faktor ini otomatis dipakai setiap analisis pra-laga di liga ini.</p>'+
+      '<h3>Faktor kalibrasi tersimpan</h3><p class="sm">Selisih kekuatan ×'+save.ks.toFixed(2)+' · total gol ×'+save.kt.toFixed(2)+' · ρ Dixon-Coles '+save.rho.toFixed(2)+' · Platt a='+save.pa.toFixed(2)+', b='+save.pb.toFixed(2)+(save.pa<0.9?' (model terlalu yakin → peluang ekstrem diredam)':save.pa>1.1?' (model terlalu ragu → peluang dipertegas)':' (sudah terkalibrasi)')+'. '+(save.ks<0.95?'Model sebelumnya terlalu yakin pada tim kuat — sekarang diredam.':save.ks>1.05?'Model sebelumnya terlalu ragu — perbedaan kekuatan diperbesar.':'Skala kekuatan sudah pas.')+' Faktor ini otomatis dipakai setiap analisis pra-laga di liga ini.</p>'+
       '<h3>Kalibrasi peluang (reliabilitas)</h3><p class="xs mut">Contoh baca: semua pilihan yang diberi peluang 60–70% oleh model, berapa persen yang benar-benar terjadi. Ideal: dua kolom angkanya mirip.</p><div class="scroll"><table><tr><th>Rentang</th><th class="n">Jumlah</th><th class="n">Prediksi</th><th class="n">Kenyataan (sebelum)</th><th class="n">Kenyataan (sesudah)</th></tr>'+
       relCal.map((b,i)=>b.n||relRaw[i].n?'<tr><td>'+b.rng+'</td><td class="n">'+b.n+'</td><td class="n">'+(b.pred!=null?pct(b.pred,1):'–')+'</td><td class="n">'+(relRaw[i].act!=null?pct(relRaw[i].act,1):'–')+'</td><td class="n">'+(b.act!=null?pct(b.act,1):'–')+'</td></tr>':'').join('')+'</table></div>'+
       '<h3>ROI & CLV</h3><p class="sm"><b>DATA TIDAK TERSEDIA</b> untuk backtest — API-Football tidak menyimpan odds historis untuk musim lalu. ROI dan CLV diukur ke depan lewat tab <b>Tracker</b>.</p></div>';
@@ -1558,9 +1572,100 @@ const LV_ORDER=['health','status','timeline','ht','main','indep','recs','mom','c
 function livePaint(P){const box=$('#tSum');const id=String(A.fid||'man');if(!box.querySelector('#lv_main')||box.dataset.fid!==id){box.innerHTML=LV_ORDER.map(k=>'<div id="lv_'+k+'"></div>').join('');box.dataset.fid=id;box._h=null}
   let n=0;LV_ORDER.forEach(k=>{if(setHTML('#lv_'+k,P[k]||''))n++});A.live.paintN=n;return n}
 /* render malas: hanya tab yang terlihat yang dibangun; tab lain dibangun saat dibuka */
-const TABR={sum:()=>renderSum(),rec:()=>renderRec(),mkt:()=>renderMkt(),pas:()=>renderPas(),dat:()=>renderDat(),hc:()=>renderHC()};
+const TABR={tbl:()=>renderTbl(),sum:()=>renderSum(),rec:()=>renderRec(),mkt:()=>renderMkt(),pas:()=>renderPas(),dat:()=>renderDat(),hc:()=>renderHC()};
+/* ===================== v7: TABEL PASAR LENGKAP ===================== */
+const TBL={only:false,sort:'mk',dir:-1,grp:'all'};
+const TBL_GRP={'1X2':'Hasil','DC':'Hasil','OU':'Gol','BTTS':'Gol','AH':'Handicap','AHL':'Handicap','CS':'Skor','COR':'Corner','CARD':'Kartu'};
+function tblPureMatrix(){if(A.live)return A.mInd||A.m;const b=A.lam&&A.lam.base;if(!b)return A.m;
+  const lh=Math.max(0.05,b.lh*(1+A.adj.h/100)),la=Math.max(0.05,b.la*(1+A.adj.a/100)),rho=A.cal?A.cal.rho:S.rho,f1=A.f1||S.f1;
+  const key=[lh,la,rho,f1].map(x=>(+x).toFixed(4)).join('|');if(A._mm&&A._mm.key===key)return A._mm.m;const m=buildModel(lh,la,rho,f1);A._mm={key,m};return m}
+function tblFinalMatrix(){const mm=A.live?A.m:tblPureMatrix();const M=Array.from({length:7},()=>Array(7).fill(0));const T=Array(8).fill(0);
+  mm.cells.forEach(c=>{M[Math.min(6,c.h)][Math.min(6,c.a)]+=c.p;T[Math.min(7,c.h+c.a)]+=c.p});return{M,T}}
+function tblSpecs(){const out=[];const L=A.live;const add=(mk,sel,line)=>out.push([mk,sel,line??null]);
+  ['H','D','A'].forEach(s=>add('1X2',s));['1X','12','X2'].forEach(s=>add('DC',s));
+  const g=L?L.score.h+L.score.a:0;[0.5,1.5,2.5,3.5,4.5].forEach(l=>{if(l>g)['O','U'].forEach(s=>add('OU',s,l))});
+  if(!(L&&L.score.h>0&&L.score.a>0))['Y','N'].forEach(s=>add('BTTS',s));
+  [-1.5,-0.5,0.5,1.5].forEach(l=>['H','A'].forEach(s=>add(L?'AHL':'AH',s,l)));
+  if(A.cor){const t=A.cor.h+A.cor.a,b=Math.floor(t)+0.5;[-1,0,1].forEach(d=>['O','U'].forEach(s=>add('COR',s,b+d)))}
+  if(A.card){const b=Math.floor(A.card)+0.5;[-1,0,1].forEach(d=>b+d>0&&['O','U'].forEach(s=>add('CARD',s,b+d)))}
+  return out}
+function tblPlatt(){if(A.live||!A.cal||A.cal.pa==null)return null;return{a:A.cal.pa,b:A.cal.pb}}
+function tblRows(){const key=[A.fid||'m',A.live?A.live.u:0,A.live?JSON.stringify(A.live.score):'',A.rows.length,A.odds.length,JSON.stringify(A.userOdds),A.lam&&A.lam.lh,A.lam&&A.lam.la,S.bank,S.kelly,S.maxStake,S.minEdgeLive,A.guard&&A.guard.ok,tblLineupMissing(),A.cal&&A.cal.pa].join('#');
+  if(A._tbl&&A._tbl.key===key)return A._tbl.rows;
+  const mm=tblPureMatrix(),pc=tblPlatt(),cal=p=>pc?sig(pc.a*logit(p)+pc.b):p,cal2=p=>{const x=cal(p),y=cal(1-p);return x/(x+y)};
+  const lu=tblLineupMissing(),keyAbs=tblKeyAbsent().length>0,thr=(A.live?Math.max(5,S.minEdgeLive):5)/100,cap=Math.min(S.maxStake,2)/100;
+  const p1={};{const raw=['H','D','A'].map(s=>{const x=makeSel('1X2',s);return x?cal(evalSel(x,mm)[0]):0});const t=raw.reduce((a,b)=>a+b,0)||1;['H','D','A'].forEach((s,i)=>p1[s]=raw[i]/t)}
+  const rows=[];
+  const one=(mk,sel,line,csP)=>{const s=makeSel(mk,sel,line);if(!s)return;let r=A.rowMap[s.k];if(!r){const [W,Lw]=evalSel(s,A.m);r={...s,W,L:Lw,fair:W>0?1+Lw/W:Infinity};scoreRow(r)}
+    let pm=csP!=null?csP:evalSel(s,mm)[0];let pmc=pm;const goal=['1X2','DC','OU','BTTS','AH','AHL'].includes(mk);
+    if(!A.live&&goal){if(mk==='1X2')pmc=p1[sel];else if(mk==='DC')pmc=sel==='1X'?p1.H+p1.D:sel==='X2'?p1.D+p1.A:p1.H+p1.A;else pmc=cal2(pm)}
+    let pf;if(A.live)pf=r.W;else pf=r.mp!=null?0.7*pmc+0.3*r.mp:pmc;
+    const odd=r.odd||null,edge=odd?pf*odd-1:null;const k=odd&&odd>1?Math.max(0,(pf*odd-1)/(odd-1)):0;
+    let st=odd?S.bank*Math.min(k*S.kelly,cap):0;if(lu)st*=0.5;
+    let cs=0;if(r.evS!=null){if(r.evS>0)cs+=2;else if(r.evS<-0.02)cs-=2}cs+=A.q>=4?1:A.q<=2?-1:0;if(r.mp!=null&&Math.abs(pm-r.mp)>0.10)cs-=1;if(edge!=null&&edge>0.25)cs-=1;if(pf<0.15)cs-=1;if(edge!=null&&edge>=0.08)cs+=1;
+    let conf=cs>=3?'High':cs>=1?'Medium':'Low';if((lu||keyAbs&&cs<4)&&conf==='High')conf='Medium';
+    let rec='Skip',why='';if(!odd)why='belum ada odds';else if(edge<thr)why='edge < '+Math.round(thr*100)+'%';else if(A.live&&(!A.guard||!A.guard.ok))why='live ditahan';else{rec='Value'}
+    if(rec!=='Value')st=0;
+    rows.push({hasMp:r.mp!=null,sel,line,k:s.k,mk,grp:TBL_GRP[mk]||mk,label:s.label,pm,pf,fair:pf>0?1/pf:Infinity,odd,src:r.oddSrc||'',edge,ev:edge!=null&&st?edge*st:null,st,rec,why,conf,ord:rows.length,inMap:!!A.rowMap[s.k]})};
+  tblSpecs().forEach(([mk,sel,l])=>one(mk,sel,l));
+  {const {M}=(()=>{const M=Array.from({length:10},()=>Array(10).fill(0));(A.live?A.m:mm).cells.forEach(c=>{if(c.h<10&&c.a<10)M[c.h][c.a]+=c.p});return{M}})();const pmM=Array.from({length:10},()=>Array(10).fill(0));mm.cells.forEach(c=>{if(c.h<10&&c.a<10)pmM[c.h][c.a]+=c.p});
+    const all=[];for(let i=0;i<10;i++)for(let j=0;j<10;j++)all.push([i,j,M[i][j]]);all.sort((a,b)=>b[2]-a[2]).slice(0,5).forEach(([i,j])=>one('CS',i+'-'+j,null,pmM[i][j]))}
+  {const f={};rows.forEach(r=>{if(r.mk==='1X2')f[r.sel]=r.pf});const t=(f.H||0)+(f.D||0)+(f.A||0);
+   if(t>0.5){['H','D','A'].forEach(k=>f[k]/=t);const dc={'1X':f.H+f.D,'12':f.H+f.A,'X2':f.D+f.A};const ah=A.live?null:{'H|-0.5':f.H,'H|0.5':f.H+f.D,'A|-0.5':f.A,'A|0.5':f.D+f.A};
+    rows.forEach(r=>{let v=null;if(r.mk==='1X2')v=f[r.sel];else if(r.mk==='DC'&&!r.hasMp)v=dc[r.sel];else if(r.mk==='AH'&&ah&&!r.hasMp)v=ah[r.sel+'|'+r.line];if(v==null)return;
+      r.pf=v;r.fair=v>0?1/v:Infinity;if(r.odd){r.edge=v*r.odd-1;const k=Math.max(0,(v*r.odd-1)/(r.odd-1));let st=S.bank*Math.min(k*S.kelly,Math.min(S.maxStake,2)/100);if(lu)st*=0.5;
+        const thrOk=r.edge>=thr&&(!A.live||(A.guard&&A.guard.ok));r.rec=thrOk?'Value':'Skip';if(!thrOk)r.why=r.edge<thr?'edge < '+Math.round(thr*100)+'%':'live ditahan';r.st=thrOk?st:0;r.ev=r.st?r.edge*r.st:null}})}}
+  rows.forEach(r=>{if(r.rec==='Value'&&r.edge>0.25){r.rec='Skip';r.why='edge >25% — biasanya odds basi/salah, cek manual';r.st=0;r.ev=null}});
+  A._tbl={key,rows};return rows}
+function tblLineupMissing(){return !A.live&&!!A.fid&&!(A.data.lu&&A.data.lu.length)}
+function tblKeyAbsent(){const out=[];['h','a'].forEach(sd=>(A.inj&&A.inj[sd]||[]).forEach(x=>{if(x.key)out.push(x.name+' ('+(sd==='h'?A.home:A.away)+')')}));return out}
+function tblChecks(){const W=[],T=[];const now=Date.now();const ago=t=>{if(!t)return '–';const s=(now-t)/1000;return s<90?Math.round(s)+' dtk lalu':s<5400?Math.round(s/60)+' menit lalu':Math.round(s/3600)+' jam lalu'};
+  const hasAF=A.odds.some(o=>o.src==='AF'||o.src==='LIVE'),hasOA=A.odds.some(o=>o.src==='OA');
+  const srcs=['API-Football'+(A.fid?' (data laga'+(hasAF?' + odds':'')+')':'')].concat(hasOA?['The Odds API (odds'+(A.odds.some(o=>o.src==='OA'&&isSharp(o.book))?' + Pinnacle':'')+')']:[]);
+  if(!S.oaKey)W.push('Hanya 1 sumber odds: API key The Odds API belum diisi, jadi odds tidak bisa dibandingkan antarsumber.');
+  else if(!hasOA)W.push('The Odds API tidak mengirim odds untuk laga ini'+(LS.get('ab_oa401',0)?' (kuota habis / key salah)':'')+' — hanya 1 sumber odds.');
+  if(hasAF&&hasOA){const by={};A.odds.forEach(o=>{if(o.mk!=='1X2')return;const b=by[o.src+'#'+o.book]=by[o.src+'#'+o.book]||{src:o.src==='OA'?'OA':'AF',s:{}};b.s[o.sel]=o.odd});
+    const agg={AF:[],OA:[]};Object.values(by).forEach(b=>{if(b.s.H&&b.s.D&&b.s.A)agg[b.src].push(devig([b.s.H,b.s.D,b.s.A])[0])});
+    if(agg.AF.length&&agg.OA.length){const m=a=>a.reduce((x,y)=>x+y,0)/a.length;const d=Math.abs(m(agg.AF)-m(agg.OA));T.push(['Selisih peluang menang tuan rumah antarsumber',(d*100).toFixed(1)+' poin']);if(d>0.04)W.push('Odds dua sumber berbeda '+(d*100).toFixed(1)+' poin untuk kemenangan '+A.home+' — salah satu mungkin basi.')}}
+  if(A.live){const L=A.live;const ot=L.secOdds&&L.secOdds.t,stt=L.secScore&&L.secScore.t;if(ot&&now-ot>90000)W.push('Odds live sudah '+ago(ot)+' — dianggap basi.');if(stt&&now-stt>90000)W.push('Skor/statistik live terakhir diperbarui '+ago(stt)+'.');
+    T.push(['Skor & statistik live',ago(stt)],['Odds live',ago(ot)])}
+  else{if(A.oddsFetched&&now-A.oddsFetched>3600000)W.push('Odds diambil '+ago(A.oddsFetched)+' — tekan Refresh odds sebelum pasang.');const up=A.oddsAt?Date.parse(A.oddsAt):null;if(up&&now-up>6*3600000)W.push('Bandar terakhir memperbarui odds '+ago(up)+'.');
+    if(A.fetchedAt&&now-A.fetchedAt>6*3600000)W.push('Data statistik diambil '+ago(A.fetchedAt)+'.');
+    T.push(['Data laga (API-Football)',ago(A.fetchedAt)],['Odds diambil',ago(A.oddsFetched)],['Update odds bandar',up?ago(up):'–'])}
+  if(tblLineupMissing())W.push('Lineup belum resmi → Confidence maksimal Medium dan stake dipotong 50%.');
+  const ka=tblKeyAbsent();if(ka.length)W.push('Pemain kunci absen: '+ka.slice(0,5).join(', ')+'.');
+  if(A.totChk&&A.totChk.mkt!=null&&Math.abs(A.totChk.fin-A.totChk.mkt)>0.35&&!A.live)W.push('Total gol model ('+A.totChk.fin.toFixed(2)+') jauh dari pasar ('+A.totChk.mkt.toFixed(2)+').');
+  T.push(['Lineup',lineupStatus()],['Kalibrasi Platt',tblPlatt()?'aktif (a='+A.cal.pa.toFixed(2)+', b='+A.cal.pb.toFixed(2)+')':A.live?'pakai kalibrasi live':'belum — jalankan Backtest liga ini']);
+  return{W,T,srcs}}
+function renderTbl(){const box=$('#tTbl');if(!box||!A||!A.rows){return}let rows;try{rows=tblRows()}catch(e){box.innerHTML='<div class="note err">Tabel gagal dihitung: '+esc(e.message)+'</div>';return}
+  const ck=tblChecks();const nV=rows.filter(r=>r.rec==='Value').length;
+  let list=rows.filter(r=>(!TBL.only||r.rec==='Value')&&(TBL.grp==='all'||r.grp===TBL.grp));
+  const sk={mk:r=>-r.ord,pf:r=>r.pf,edge:r=>r.edge==null?-9:r.edge,ev:r=>r.ev==null?-1e12:r.ev,odd:r=>r.odd||0}[TBL.sort]||(r=>-r.ord);
+  list=list.slice().sort((a,b)=>(sk(b)-sk(a))*(TBL.sort==='mk'?1:-TBL.dir));
+  const th=(k,t)=>'<th class="n tsort'+(TBL.sort===k?' on':'')+'" data-s="'+k+'">'+t+(TBL.sort===k?(TBL.dir<0?' ▼':' ▲'):'')+'</th>';
+  const cc={High:'good',Medium:'warn',Low:'bad'};
+  const grps=['all','Hasil','Gol','Handicap','Skor','Corner','Kartu'].filter(g=>g==='all'||rows.some(r=>r.grp===g));
+  const {M,T}=tblFinalMatrix();const mx=Math.max(...M.flat());
+  box.innerHTML='<div class="card"><h2>Tabel semua pasar</h2>'+
+   '<p class="xs mut">'+(A.live?'Live: peluang dari model live (model independen + pasar dengan bobot dinamis, sudah dikalibrasi live). Hanya xG sisa yang diperbarui tiap refresh.':'Peluang akhir = 70% model (Dixon-Coles'+(tblPlatt()?' + Platt':'')+') + 30% odds pasar (tanpa margin). Semua pasar gol dari satu matriks skor yang sama.')+'</p>'+
+   (ck.W.length?'<div class="note err" style="margin:8px 0">'+ck.W.map(w=>'⚠ '+esc(w)).join('<br>')+'</div>':'<div class="note" style="margin:8px 0">Data tervalidasi — tidak ada peringatan.</div>')+
+   '<div class="row" style="gap:6px;flex-wrap:wrap;margin:6px 0"><button class="tOnly'+(TBL.only?'':' on')+'" data-v="0" style="min-height:34px;font-size:13px">Semua pasar ('+rows.length+')</button><button class="tOnly'+(TBL.only?' on':'')+'" data-v="1" style="min-height:34px;font-size:13px">Hanya Value ('+nV+')</button></div>'+
+   '<div class="row" style="gap:6px;flex-wrap:wrap;margin:0 0 6px">'+grps.map(g=>'<button class="tGrp'+(TBL.grp===g?' on':'')+'" data-g="'+g+'" style="min-height:30px;font-size:12px;padding:0 10px">'+(g==='all'?'Semua jenis':g)+'</button>').join('')+'</div>'+
+   '<div class="scroll tblw"><table class="mt"><tr><th class="tsort'+(TBL.sort==='mk'?' on':'')+'" data-s="mk">Pasar</th>'+th('pf','Prob')+'<th class="n">Model</th><th class="n">Fair</th>'+th('odd','Odds')+th('edge','Edge')+th('ev','EV')+'<th>Rek.</th><th class="n">Stake</th><th>Conf.</th></tr>'+
+   (list.length?list.map(r=>'<tr'+(r.rec==='Value'?' class="val"':'')+'><td><div class="xs mut">'+esc(r.grp)+'</div>'+esc(r.label)+'</td><td class="n"><b>'+pct(r.pf,1)+'</b></td><td class="n mut">'+pct(r.pm,1)+'</td><td class="n">'+(isFinite(r.fair)?fmtOdd(r.fair):'–')+'</td><td class="n">'+(r.odd?fmtOdd(r.odd)+(r.src?'<div class="xs mut">'+esc(r.src)+'</div>':''):'–')+'</td><td class="n" style="color:'+(r.edge==null?'':r.edge>=0?'var(--good)':'var(--bad)')+'">'+(r.edge==null?'–':(r.edge>=0?'+':'')+(r.edge*100).toFixed(1)+'%')+'</td><td class="n">'+(r.ev!=null?rp(r.ev):'–')+'</td><td>'+(r.rec==='Value'?'<b style="color:var(--good)">Value</b>'+(r.inMap?'<br><button class="bLog" data-k="'+esc(r.k)+'" style="min-height:28px;font-size:11px;padding:0 8px;margin-top:3px">Catat</button>':''):'<span class="mut">Skip</span><div class="xs mut">'+esc(r.why)+'</div>')+'</td><td class="n">'+(r.st?rp(r.st):'–')+'</td><td><b style="color:var(--'+cc[r.conf]+')">'+r.conf+'</b></td></tr>').join(''):'<tr><td colspan="10" class="sm mut">Tidak ada pasar Value dengan edge ≥ '+(A.live?Math.max(5,S.minEdgeLive):5)+'%.</td></tr>')+
+   '</table></div><p class="xs mut">Edge = peluang × odds − 1. EV = perkiraan untung (Rp) dari stake yang disarankan. Stake = ¼ Kelly, maksimal 2% bankroll'+(tblLineupMissing()?', dipotong 50% karena lineup belum resmi':'')+'. Value = edge ≥ '+(A.live?Math.max(5,S.minEdgeLive):5)+'%. Ketuk judul kolom untuk mengurutkan.</p></div>'+
+   '<div class="card"><h2>Matriks skor'+(A.live?' (skor akhir)':'')+'</h2><div class="scroll"><table class="mx"><tr><th>'+esc(A.home.slice(0,10))+' ↓ / '+esc(A.away.slice(0,10))+' →</th>'+[0,1,2,3,4,5,'6+'].map(x=>'<th class="n">'+x+'</th>').join('')+'</tr>'+
+   M.map((row,i)=>'<tr><th class="n">'+(i===6?'6+':i)+'</th>'+row.map(p=>'<td class="n" style="background:rgba(56,189,128,'+(mx?(0.08+0.75*p/mx).toFixed(2):0)+')">'+(p*100).toFixed(1)+'</td>').join('')+'</tr>').join('')+'</table></div><p class="xs mut">Persen per skor akhir. '+(A.live?'':'Dari model murni (sebelum dicampur pasar).')+'</p>'+
+   '<h3>Distribusi total gol</h3>'+T.map((p,i)=>'<div class="row" style="gap:8px;align-items:center;margin:3px 0"><span class="sm" style="width:28px">'+(i===7?'7+':i)+'</span><div style="flex:1;background:var(--line);border-radius:4px;height:14px"><div style="width:'+(p*100/Math.max(...T)).toFixed(1)+'%;height:14px;border-radius:4px;background:var(--good)"></div></div><span class="sm n" style="width:48px;text-align:right">'+pct(p,1)+'</span></div>').join('')+'</div>'+
+   '<div class="card"><h2>Sumber & waktu update</h2><p class="sm">Sumber: '+esc(ck.srcs.join(' · '))+'</p><table>'+ck.T.map(([a,b])=>'<tr><td class="sm">'+esc(a)+'</td><td class="sm n">'+esc(b)+'</td></tr>').join('')+'</table><p class="xs mut">Tabel dihitung: '+tfmt(Date.now(),{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'</p></div>'}
+document.addEventListener('click',e=>{if(e.target.closest('.goTbl')&&A){setTab('tbl');window.scrollTo(0,0)}});
+document.addEventListener('click',e=>{const t=e.target;if(!A||!$('#tTbl')||$('#tTbl').classList.contains('hide'))return;
+  const o=t.closest('.tOnly');if(o){TBL.only=o.dataset.v==='1';if(TBL.only&&TBL.sort==='mk'){TBL.sort='edge';TBL.dir=-1}renderTbl();return}
+  const g=t.closest('.tGrp');if(g){TBL.grp=g.dataset.g;renderTbl();return}
+  const s=t.closest('.tsort');if(s){const k=s.dataset.s;if(TBL.sort===k)TBL.dir*=-1;else{TBL.sort=k;TBL.dir=-1}renderTbl()}});
+
 function renderTab(t){if(A&&A.dirty&&A.dirty[t]&&TABR[t]){TABR[t]();A.dirty[t]=0}}
-function renderAll(){renderScore();A.dirty={sum:1,rec:1,mkt:1,pas:1,dat:1,hc:1};setTab(A.tab)}
+function renderAll(){renderScore();A.dirty={sum:1,rec:1,tbl:1,mkt:1,pas:1,dat:1,hc:1};setTab(A.tab)}
 /* fitLive bertahap: kasar step 0,1 (1225) → halus step 0,02 (120) → sangat halus step 0,006 (48) = 1393 kombinasi (< 1500); hasil di-cache */
 function fitLive(p,line,pOver,cur){const ck=[p.H.toFixed(4),p.A.toFixed(4),line,pOver==null?'':pOver.toFixed(4),cur.h,cur.a].join('|');const C=fitLive.c||(fitLive.c=new Map());if(C.has(ck))return C.get(ck);
   const err=(lh,la)=>{const P=pois(lh,12),Q=pois(la,12);let H=0,Aw=0,O=0;for(let i=0;i<12;i++)for(let j=0;j<12;j++){const q=P[i]*Q[j];const h=cur.h+i,a=cur.a+j;if(h>a)H+=q;else if(a>h)Aw+=q;if(line!=null&&h+a>line)O+=q}
@@ -1602,7 +1707,7 @@ function oddsAgeApply(){const L=A.live;const now=Date.now();const raw=A.oddsRaw|
   const allAges=raw.filter(o=>o.ts!=null).map(o=>(now-o.ts)/1000);const freshest=allAges.length?Math.min(...allAges):null;
   if(L.secOdds&&L.secOdds.st!=='Memuat'&&L.secOdds.st!=='Mengambil odds'&&L.secOdds.st!=='Gagal'){if(!raw.length)L.secOdds={st:'Tidak ada'};else if(freshest!=null&&freshest>120)L.secOdds={st:'Basi '+Math.round(freshest/60)+' menit'};else L.secOdds={st:'OK',t:L.secOdds.t||now,note:freshest!=null?'umur '+Math.round(freshest)+' dtk':''}}}
 function liveRecompute(){A.cons=consensus(A.odds);liveSidebetMu();A.guard=liveGuard();compute();probSnap()}
-function liveRender(){const L=A.live;if(!A.rowMap||L.modelErr){const box=$('#tSum');if(box&&(!box.querySelector('#lv_main')||L.modelErr)){box.dataset.fid='';box.innerHTML='<div class="note'+(L.modelErr?' err':'')+'" style="margin-top:10px">'+(L.modelErr?'<b>Model live gagal dihitung:</b> '+esc(L.modelErr)+'. Data skor tetap diperbarui; coba Refresh. Kalau terus muncul, kirim screenshot ini.':'Skor sudah tampil. Menyiapkan model live…')+secLine()+'<div class="row" style="margin-top:6px"><button class="lvRetry" style="min-height:36px;font-size:13px">Refresh sekarang</button></div></div>'}if(!A.rowMap||L.modelErr)return}renderScore();A.dirty={sum:1,rec:1,mkt:1,pas:1,dat:1,hc:1};renderTab(A.tab)}
+function liveRender(){const L=A.live;if(!A.rowMap||L.modelErr){const box=$('#tSum');if(box&&(!box.querySelector('#lv_main')||L.modelErr)){box.dataset.fid='';box.innerHTML='<div class="note'+(L.modelErr?' err':'')+'" style="margin-top:10px">'+(L.modelErr?'<b>Model live gagal dihitung:</b> '+esc(L.modelErr)+'. Data skor tetap diperbarui; coba Refresh. Kalau terus muncul, kirim screenshot ini.':'Skor sudah tampil. Menyiapkan model live…')+secLine()+'<div class="row" style="margin-top:6px"><button class="lvRetry" style="min-height:36px;font-size:13px">Refresh sekarang</button></div></div>'}if(!A.rowMap||L.modelErr)return}renderScore();A.dirty={sum:1,rec:1,tbl:1,mkt:1,pas:1,dat:1,hc:1};renderTab(A.tab)}
 function liveStatusLine(){const L=A.live;const t=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
   setStatus('Update '+t+' · '+(A.odds.length?A.odds.length+' odds live':'tanpa odds live')+(A.oddsDropped?' ('+A.oddsDropped+' basi dibuang)':'')+(S.oaKey?' · The Odds API: '+esc(A.oaLiveNote||'-'):''))}
 /* jalur cepat: skor + statistik + events */
@@ -1677,7 +1782,7 @@ $('#bAi').onclick=runAI;$('#bAiStop').onclick=()=>aiCtl&&aiCtl.abort();
 $('#fDate').value=today();loadSet();
 if(!S.afKey){$('#setPanel').classList.remove('hide')}
 testFetch().then(ok=>{if(!ok){const n=$('#envNote');n.classList.remove('hide');n.innerHTML='Halaman ini sedang dibuka di dalam Claude, yang memblokir koneksi ke API luar. Mode otomatis jalan setelah file di-host (Netlify Drop / GitHub Pages). <b>Input manual</b> dan <b>Analisis AI</b> tetap berfungsi di sini.'}});
-window.__AB={lr:()=>liveRefresh(),fr:()=>fastRefresh(),fitLive,proxyBigChances,proxyDangerousAttacks,proxyFieldTilt,remMinutes,addedSummary,liveProbs,cornerAvoid,oddsAgeVerdict,liveSelfTest,xgLive,uFromMinute,TOT,buildModel,makeSel:(...a)=>makeSel(...a),evalSel,settle,devig,fitMarket,mapAF,normAF,setA:o=>A=newA(o),getA:()=>A,compute,toDec,fmtOdd,catalog,consensus};
+window.__AB={renderTbl:()=>renderTbl(),lr:()=>liveRefresh(),fr:()=>fastRefresh(),fitLive,proxyBigChances,proxyDangerousAttacks,proxyFieldTilt,remMinutes,addedSummary,liveProbs,cornerAvoid,oddsAgeVerdict,liveSelfTest,xgLive,uFromMinute,TOT,buildModel,makeSel:(...a)=>makeSel(...a),evalSel,settle,devig,fitMarket,mapAF,normAF,setA:o=>A=newA(o),getA:()=>A,compute,toDec,fmtOdd,catalog,consensus};
 }
 </script>
 </body>
